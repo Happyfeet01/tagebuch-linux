@@ -10,6 +10,7 @@ use OCA\Tagebuch\Service\MailInParser;
 use OCA\Tagebuch\Service\TokenService;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\BackgroundJob\TimedJob;
+use OCP\IAppConfig;
 use OCP\IConfig;
 use Psr\Log\LoggerInterface;
 
@@ -17,6 +18,7 @@ class MailInJob extends TimedJob {
 	public function __construct(
 		ITimeFactory $time,
 		private IConfig $config,
+		private IAppConfig $appConfig,
 		private EntryService $entryService,
 		private TokenService $tokens,
 		private LoggerInterface $logger,
@@ -32,7 +34,7 @@ class MailInJob extends TimedJob {
 		}
 		$host = $this->config->getAppValue(Application::APP_ID, 'imap_host', '');
 		$user = $this->config->getAppValue(Application::APP_ID, 'imap_user', '');
-		$password = $this->config->getAppValue(Application::APP_ID, 'imap_password', '');
+		$password = $this->appConfig->getValueString(Application::APP_ID, 'imap_password', '');
 		if ($host === '' || $user === '') {
 			return;
 		}
