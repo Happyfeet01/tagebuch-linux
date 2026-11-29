@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.19
+
+- Der Mail-Import kann ein als sensibel gespeichertes IMAP-Passwort für die Anmeldung verwenden.
+
 ## 0.3.18
 
 - Antworten auf Erinnerungsmails werden wieder als Tagebucheinträge gespeichert. Bei einem Speicherfehler bleibt die Nachricht für einen erneuten Import ungelesen.
