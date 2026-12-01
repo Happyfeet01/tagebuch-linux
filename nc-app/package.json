@@ -1,6 +1,6 @@
 {
   "name": "tagebuch",
-  "version": "0.3.17",
+  "version": "0.3.20",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {

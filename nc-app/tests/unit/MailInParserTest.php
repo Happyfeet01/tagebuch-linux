@@ -48,4 +48,45 @@ class MailInParserTest extends TestCase {
 		$raw = "From: Lars <lars@example.com>\r\n\r\nText\r\n";
 		$this->assertSame('lars@example.com', MailInParser::extractFrom($raw));
 	}
+
+	public function testAppleMailMultipartAlternative(): void {
+		$plain = "Was für ein Tag! 🙄\r\n\r\nZweiter Absatz.";
+		$raw = "Content-Type: multipart/alternative;\r\n\tboundary=\"Apple-Mail-Test\"\r\n\r\n"
+			. "Preamble\r\n--Apple-Mail-Test\r\nContent-Type: text/html; charset=utf-8\r\n"
+			. "Content-Transfer-Encoding: base64\r\n\r\n" . base64_encode('<p>HTML-Duplikat</p>') . "\r\n"
+			. "--Apple-Mail-Test\r\nContent-Type: text/plain;\r\n charset=utf-8\r\n"
+			. "Content-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($plain), 20)
+			. "--Apple-Mail-Test--\r\nEpilogue";
+		$this->assertSame("Was für ein Tag! 🙄\n\nZweiter Absatz.", MailInParser::extractBody($raw));
+	}
+
+	public function testNestedMultipartIgnoresAttachments(): void {
+		$raw = "Content-Type: multipart/mixed; boundary=outer\r\n\r\n"
+			. "--outer\r\nContent-Type: text/plain; name=notes.txt\r\nContent-Disposition: attachment\r\n\r\nNicht importieren\r\n"
+			. "--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n"
+			. "--inner\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nGr=C3=BC=C3=9Fe\r\n"
+			. "--inner\r\nContent-Type: text/html\r\n\r\n<p>Duplikat</p>\r\n--inner--\r\n"
+			. "--outer\r\nContent-Type: application/octet-stream\r\n\r\nDatei\r\n--outer--\r\n";
+		$this->assertSame('Grüße', MailInParser::extractBody($raw));
+	}
+
+	public function testHtmlFallbackPreservesLineBreaks(): void {
+		$raw = "Content-Type: multipart/alternative; boundary=x\n\n"
+			. "--x\nContent-Type: text/plain\n\n\n"
+			. "--x\nContent-Type: text/html; charset=utf-8\n\n<p>Hallo &amp; Welt<br>Zeile</p><script>hidden</script>\n--x--\n";
+		$this->assertSame("Hallo & Welt\nZeile", MailInParser::extractBody($raw));
+	}
+
+	public function testMalformedMultipartAndInvalidBase64AreNotImported(): void {
+		$this->assertSame('', MailInParser::extractBody("Content-Type: multipart/mixed; boundary=x\n\nMIME-Rohdaten"));
+		$this->assertSame('', MailInParser::extractBody("Content-Transfer-Encoding: base64\n\n!!!"));
+	}
+
+	public function testNonUtf8Charset(): void {
+		if (!function_exists('mb_convert_encoding')) {
+			$this->markTestSkipped('mbstring unavailable');
+		}
+		$raw = "Content-Type: text/plain; charset=ISO-8859-1\nContent-Transfer-Encoding: quoted-printable\n\nGr=FC=DFe";
+		$this->assertSame('Grüße', MailInParser::extractBody($raw));
+	}
 }
