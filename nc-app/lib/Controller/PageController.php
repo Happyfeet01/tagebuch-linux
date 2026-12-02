@@ -52,7 +52,7 @@ class PageController extends Controller {
 	public function index(): TemplateResponse {
 		Util::addHeader('link', [
 			'rel' => 'manifest',
-			'href' => $this->urlGenerator->linkToRouteAbsolute('tagebuch.page.manifest'),
+			'href' => $this->urlGenerator->linkToRoute('tagebuch.page.manifest'),
 			'crossorigin' => 'use-credentials',
 		]);
 		return $this->journalPage(Application::APP_ID, 'index', ['token' => '']);
@@ -65,7 +65,7 @@ class PageController extends Controller {
 	public function newEntry(string $t = ''): TemplateResponse {
 		Util::addHeader('link', [
 			'rel' => 'manifest',
-			'href' => $this->urlGenerator->linkToRouteAbsolute('tagebuch.page.manifest'),
+			'href' => $this->urlGenerator->linkToRoute('tagebuch.page.manifest'),
 			'crossorigin' => 'use-credentials',
 		]);
 		$info = $t !== '' ? $this->tokens->verify($t) : null;
@@ -86,12 +86,16 @@ class PageController extends Controller {
 				'type' => 'image/png',
 			];
 		}
-		$startUrl = $this->urlGenerator->linkToRouteAbsolute('tagebuch.page.index');
+		$startUrl = $this->urlGenerator->linkToRoute('tagebuch.page.index');
+		$scope = rtrim($startUrl, '/') . '/';
+		$startUrl = $scope;
 		return new JSONResponse([
 			'name' => 'Tagebuch',
 			'short_name' => 'Tagebuch',
 			'description' => 'Privates Tagebuch in deiner Nextcloud',
 			'start_url' => $startUrl,
+			'scope' => $scope,
+			'id' => $scope,
 			'display' => 'standalone',
 			'background_color' => '#1f2d3d',
 			'theme_color' => '#3584e4',
