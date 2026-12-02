@@ -55,15 +55,15 @@ class PhotoController extends OCSController {
 
 	#[NoAdminRequired]
 	#[ApiRoute(verb: 'GET', url: '/api/on-this-day/photos')]
-	public function onThisDayPhotos(string $year = ''): DataResponse {
+	public function onThisDayPhotos(string $year = '', bool $refresh = false): DataResponse {
 		if ($year !== '' && preg_match('/^\d{4}$/D', $year) !== 1) return new DataResponse([], 400);
-		return new DataResponse($this->photos->photosForDay(date('Y-m-d'), false, $year !== '' ? $year : null));
+		return new DataResponse($this->photos->photosForDay(date('Y-m-d'), false, $year !== '' ? $year : null, $refresh));
 	}
 
 	#[NoAdminRequired]
 	#[ApiRoute(verb: 'GET', url: '/api/on-this-day/years')]
-	public function onThisDayYears(): DataResponse {
-		return new DataResponse($this->photos->anniversaryYears(date('Y-m-d')));
+	public function onThisDayYears(bool $refresh = false): DataResponse {
+		return new DataResponse($this->photos->anniversaryYears(date('Y-m-d'), $refresh));
 	}
 
 	#[NoAdminRequired]
