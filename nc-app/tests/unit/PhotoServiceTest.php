@@ -22,6 +22,7 @@ class PhotoServiceTest extends TestCase {
 	private IConfig&MockObject $config;
 	private IRootFolder&MockObject $rootFolder;
 	private Folder&MockObject $userFolder;
+	private CaptureDate&MockObject $capture;
 
 	private function service(string $photoFolder = 'Fotos', ?ICacheFactory $factory = null): PhotoService {
 		$this->config = $this->createMock(IConfig::class);
@@ -33,7 +34,7 @@ class PhotoServiceTest extends TestCase {
 		$this->rootFolder = $this->createMock(IRootFolder::class);
 		$this->userFolder = $this->createMock(Folder::class);
 		$this->rootFolder->method('getUserFolder')->with('lars')->willReturn($this->userFolder);
-		$capture = $this->createMock(CaptureDate::class);
+		$capture = $this->capture = $this->createMock(CaptureDate::class);
 		$capture->method('fromFile')->willReturnCallback(static fn (File $file) => $file->getName() === 'IMG_1234.jpg' ? '2023-11-18' : null);
 		return new PhotoService($this->rootFolder, $session, $this->config, $capture, 'lars', $factory);
 	}
@@ -165,7 +166,7 @@ class PhotoServiceTest extends TestCase {
 		self::assertSame(['2024-12-02.jpg'], array_column($svc->photosForDay('2026-12-02', false, '2024'), 'name'));
 	}
 
-	public function testHistoricalResultsAreCachedAndInvalidatedByFolderEtag(): void {
+	public function testHistoricalResultsAreCachedAndInvalidatedByFileEtag(): void {
 		$values = [];
 		$cache = $this->createMock(ICache::class);
 		$cache->method('get')->willReturnCallback(static function ($key) use (&$values) { return $values[$key] ?? null; });
@@ -174,18 +175,20 @@ class PhotoServiceTest extends TestCase {
 		$factory->method('createDistributed')->willReturn($cache);
 		$svc = $this->service('Fotos', $factory);
 		$etag = 'first';
-		$month = $this->folder('12', [$this->file('2024-12-02.jpg')]);
-		$month->method('getEtag')->willReturnCallback(static function () use (&$etag) { return $etag; });
-		$month->expects(self::exactly(3))->method('getDirectoryListing');
-		$root = $this->folder('Fotos', [$this->folder('2024')], ['2024/12'], ['2024/12' => $month]);
+		$file = $this->file('IMG_1234.jpg');
+		$file->method('getEtag')->willReturnCallback(static function () use (&$etag) { return $etag; });
+		$month = $this->folder('11', [$file]);
+		$this->capture->expects(self::exactly(3))->method('fromFile');
+		$month->expects(self::exactly(4))->method('getDirectoryListing');
+		$root = $this->folder('Fotos', [$this->folder('2023')], ['2023/11'], ['2023/11' => $month]);
 		$this->userFolder->method('nodeExists')->willReturn(true);
 		$this->userFolder->method('get')->willReturn($root);
 
-		$first = $svc->photosForDay('2026-12-02', false, '2024');
+		$first = $svc->photosForDay('2026-11-18', false, '2023');
 		self::assertCount(1, $first);
-		self::assertSame($first, $svc->photosForDay('2026-12-02', false, '2024'));
+		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023'));
 		$etag = 'changed';
-		self::assertSame($first, $svc->photosForDay('2026-12-02', false, '2024'));
-		self::assertSame($first, $svc->photosForDay('2026-12-02', false, '2024', true));
+		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023'));
+		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023', true));
 	}
 }
