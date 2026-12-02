@@ -11,6 +11,8 @@ use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
 use OCP\Files\Node;
 use OCP\IConfig;
+use OCP\ICache;
+use OCP\ICacheFactory;
 use OCP\IUser;
 use OCP\IUserSession;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -20,8 +22,9 @@ class PhotoServiceTest extends TestCase {
 	private IConfig&MockObject $config;
 	private IRootFolder&MockObject $rootFolder;
 	private Folder&MockObject $userFolder;
+	private CaptureDate&MockObject $capture;
 
-	private function service(string $photoFolder = 'Fotos'): PhotoService {
+	private function service(string $photoFolder = 'Fotos', ?ICacheFactory $factory = null): PhotoService {
 		$this->config = $this->createMock(IConfig::class);
 		$this->config->method('getUserValue')->willReturn($photoFolder);
 		$user = $this->createMock(IUser::class);
@@ -31,9 +34,9 @@ class PhotoServiceTest extends TestCase {
 		$this->rootFolder = $this->createMock(IRootFolder::class);
 		$this->userFolder = $this->createMock(Folder::class);
 		$this->rootFolder->method('getUserFolder')->with('lars')->willReturn($this->userFolder);
-		$capture = $this->createMock(CaptureDate::class);
+		$capture = $this->capture = $this->createMock(CaptureDate::class);
 		$capture->method('fromFile')->willReturnCallback(static fn (File $file) => $file->getName() === 'IMG_1234.jpg' ? '2023-11-18' : null);
-		return new PhotoService($this->rootFolder, $session, $this->config, $capture, 'lars');
+		return new PhotoService($this->rootFolder, $session, $this->config, $capture, 'lars', $factory);
 	}
 
 	private function folder(string $name, array $listing = [], array $exists = [], array $children = []): Folder&MockObject {
@@ -142,5 +145,51 @@ class PhotoServiceTest extends TestCase {
 		$this->assertSame('image/png', PhotoService::mimeFor('x.PNG'));
 		$this->assertSame('video/quicktime', PhotoService::mimeFor('film.mov'));
 		$this->assertSame('application/octet-stream', PhotoService::mimeFor('datei.bin'));
+	}
+
+	public function testYearDiscoveryDoesNotReadMedia(): void {
+		$svc = $this->service();
+		$old = $this->folder('2023');
+		$old->expects(self::never())->method('getDirectoryListing');
+		$root = $this->folder('Fotos', [$old, $this->folder('2024'), $this->folder('2026'), $this->folder('other')], ['2023/12', '2024/12', '2026/12']);
+		$this->userFolder->method('nodeExists')->willReturn(true);
+		$this->userFolder->method('get')->willReturn($root);
+		self::assertSame(['2024', '2023'], $svc->anniversaryYears('2026-12-02'));
+	}
+
+	public function testAnniversaryScanOnlyReadsSelectedYear(): void {
+		$svc = $this->service();
+		$month = $this->folder('12', [$this->file('2024-12-02.jpg')]);
+		$root = $this->folder('Fotos', [$this->folder('2023'), $this->folder('2024')], ['2023/12', '2024/12'], ['2024/12' => $month]);
+		$this->userFolder->method('nodeExists')->willReturn(true);
+		$this->userFolder->method('get')->willReturn($root);
+		self::assertSame(['2024-12-02.jpg'], array_column($svc->photosForDay('2026-12-02', false, '2024'), 'name'));
+	}
+
+	public function testHistoricalResultsAreCachedAndInvalidatedByFileEtag(): void {
+		$values = [];
+		$cache = $this->createMock(ICache::class);
+		$cache->method('get')->willReturnCallback(static function ($key) use (&$values) { return $values[$key] ?? null; });
+		$cache->method('set')->willReturnCallback(static function ($key, $value) use (&$values) { $values[$key] = $value; return true; });
+		$factory = $this->createMock(ICacheFactory::class);
+		$factory->method('createDistributed')->willReturn($cache);
+		$svc = $this->service('Fotos', $factory);
+		$etag = 'first';
+		$file = $this->file('IMG_1234.jpg');
+		$file->method('getEtag')->willReturnCallback(static function () use (&$etag) { return $etag; });
+		$month = $this->folder('11', [$file]);
+		$this->capture->expects(self::exactly(3))->method('fromFile');
+		$month->expects(self::exactly(4))->method('getDirectoryListing');
+		$root = $this->folder('Fotos', [$this->folder('2023')], ['2023/11'], ['2023/11' => $month]);
+		$this->userFolder->method('nodeExists')->willReturn(true);
+		$this->userFolder->method('get')->willReturn($root);
+
+		$first = $svc->photosForDay('2026-11-18', false, '2023');
+		self::assertCount(1, $first);
+		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023'));
+		$etag = 'changed';
+		$first[0]['etag'] = $etag;
+		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023'));
+		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023', true));
 	}
 }

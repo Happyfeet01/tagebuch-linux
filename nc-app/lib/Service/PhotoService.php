@@ -9,6 +9,7 @@ use OCP\Files\File;
 use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
 use OCP\IConfig;
+use OCP\ICacheFactory;
 use OCP\IUserSession;
 
 class PhotoService {
@@ -20,11 +21,12 @@ class PhotoService {
 		private IConfig $config,
 		private CaptureDate $captureDate,
 		private ?string $fixedUserId = null,
+		private ?ICacheFactory $cacheFactory = null,
 	) {
 	}
 
 	public function forUser(string $userId): self {
-		return new self($this->rootFolder, $this->userSession, $this->config, $this->captureDate, $userId);
+		return new self($this->rootFolder, $this->userSession, $this->config, $this->captureDate, $userId, $this->cacheFactory);
 	}
 
 	private function userId(): string {
@@ -75,7 +77,7 @@ class PhotoService {
 	 *
 	 * @return array<int, array{path: string, name: string, year: string}>
 	 */
-	public function photosForDay(string $date, bool $sameDay = false): array {
+	public function photosForDay(string $date, bool $sameDay = false, ?string $onlyYear = null, bool $refresh = false): array {
 		$folder = $this->photoFolder();
 		if ($folder === '') {
 			return [];
@@ -97,7 +99,7 @@ class PhotoService {
 				continue;
 			}
 			$yearDir = $node->getName();
-			if (!ctype_digit($yearDir) || ($sameDay ? $yearDir !== $year : $yearDir >= $year)) {
+			if (($onlyYear !== null && $yearDir !== $onlyYear) || !ctype_digit($yearDir) || ($sameDay ? $yearDir !== $year : $yearDir >= $year)) {
 				continue;
 			}
 			if (!$root->nodeExists($yearDir . '/' . $month)) {
@@ -112,8 +114,33 @@ class PhotoService {
 			if ($monthFolder->nodeExists($day) && $monthFolder->get($day) instanceof Folder) {
 				$folders[$monthPath . '/' . $day] = $monthFolder->get($day);
 			}
+			// Cache only metadata, scoped to the current user, folder and source revisions.
+			$cache = $this->cacheFactory?->createDistributed('tagebuch-anniversary-v2');
+			$revisions = [];
+			$listings = [];
 			foreach ($folders as $sourcePath => $source) {
-				foreach ($source->getDirectoryListing() as $file) {
+				$listings[$sourcePath] = $source->getDirectoryListing();
+				foreach ($listings[$sourcePath] as $file) {
+					if ($file instanceof File && self::isMedia($file->getName())) {
+						$revisions[$sourcePath][] = [$file->getName(), $file->getId(), $file->getEtag()];
+					}
+				}
+			}
+			// Include empty folders and paths in the key; listing order is immaterial.
+			foreach ($folders as $sourcePath => $source) {
+				$revisions[$sourcePath] ??= [];
+				sort($revisions[$sourcePath]);
+			}
+			ksort($revisions);
+			$key = hash('sha256', serialize([$this->userId(), $date, $sameDay, $revisions]));
+			$cached = !$refresh ? $cache?->get($key) : null;
+			if (is_array($cached)) {
+				$photos = array_merge($photos, $cached);
+				continue;
+			}
+			$yearPhotos = [];
+			foreach ($folders as $sourcePath => $source) {
+				foreach ($listings[$sourcePath] as $file) {
 					if (!$file instanceof File || !self::isMedia($file->getName())) {
 						continue;
 					}
@@ -124,12 +151,35 @@ class PhotoService {
 					if ($sameDay) {
 						$photo['id'] = $file->getId();
 					}
-					$photos[] = $photo;
+					$yearPhotos[] = $photo;
 				}
 			}
+			$cache?->set($key, $yearPhotos, $sameDay ? 3600 : 604800);
+			$photos = array_merge($photos, $yearPhotos);
 		}
 		usort($photos, static fn (array $a, array $b): int => [$b['year'], $a['name']] <=> [$a['year'], $b['name']]);
 		return $photos;
+	}
+
+	/** @return list<string> */
+	public function anniversaryYears(string $date, bool $refresh = false): array {
+		$folder = $this->photoFolder();
+		if ($folder === '') return [];
+		$userFolder = $this->rootFolder->getUserFolder($this->userId());
+		if (!$userFolder->nodeExists($folder)) return [];
+		$root = $userFolder->get($folder);
+		if (!$root instanceof Folder) return [];
+		$year = substr($date, 0, 4);
+		$month = substr($date, 5, 2);
+		$years = [];
+		foreach ($root->getDirectoryListing() as $node) {
+			if (!$node instanceof Folder) continue;
+			$name = $node->getName();
+			if (preg_match('/^\d{4}$/D', $name) !== 1 || $name >= $year) continue;
+			if ($root->nodeExists($name . '/' . $month)) $years[] = $name;
+		}
+		rsort($years, SORT_STRING);
+		return $years;
 	}
 
 	private function mediaDate(File $file): ?string {
