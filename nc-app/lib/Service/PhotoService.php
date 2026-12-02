@@ -75,7 +75,7 @@ class PhotoService {
 	 *
 	 * @return array<int, array{path: string, name: string, year: string}>
 	 */
-	public function photosForDay(string $date, bool $sameDay = false): array {
+	public function photosForDay(string $date, bool $sameDay = false, ?string $onlyYear = null): array {
 		$folder = $this->photoFolder();
 		if ($folder === '') {
 			return [];
@@ -97,7 +97,7 @@ class PhotoService {
 				continue;
 			}
 			$yearDir = $node->getName();
-			if (!ctype_digit($yearDir) || ($sameDay ? $yearDir !== $year : $yearDir >= $year)) {
+			if (($onlyYear !== null && $yearDir !== $onlyYear) || !ctype_digit($yearDir) || ($sameDay ? $yearDir !== $year : $yearDir >= $year)) {
 				continue;
 			}
 			if (!$root->nodeExists($yearDir . '/' . $month)) {
@@ -130,6 +130,27 @@ class PhotoService {
 		}
 		usort($photos, static fn (array $a, array $b): int => [$b['year'], $a['name']] <=> [$a['year'], $b['name']]);
 		return $photos;
+	}
+
+	/** @return list<string> */
+	public function anniversaryYears(string $date): array {
+		$folder = $this->photoFolder();
+		if ($folder === '') return [];
+		$userFolder = $this->rootFolder->getUserFolder($this->userId());
+		if (!$userFolder->nodeExists($folder)) return [];
+		$root = $userFolder->get($folder);
+		if (!$root instanceof Folder) return [];
+		$year = substr($date, 0, 4);
+		$month = substr($date, 5, 2);
+		$years = [];
+		foreach ($root->getDirectoryListing() as $node) {
+			if (!$node instanceof Folder) continue;
+			$name = $node->getName();
+			if (preg_match('/^\d{4}$/D', $name) !== 1 || $name >= $year) continue;
+			if ($root->nodeExists($name . '/' . $month)) $years[] = $name;
+		}
+		rsort($years, SORT_STRING);
+		return $years;
 	}
 
 	private function mediaDate(File $file): ?string {
