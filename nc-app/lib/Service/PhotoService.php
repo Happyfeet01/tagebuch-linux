@@ -115,11 +115,23 @@ class PhotoService {
 				$folders[$monthPath . '/' . $day] = $monthFolder->get($day);
 			}
 			// Cache only metadata, scoped to the current user, folder and source revisions.
-			$cache = $this->cacheFactory?->createDistributed('tagebuch-anniversary-v1');
+			$cache = $this->cacheFactory?->createDistributed('tagebuch-anniversary-v2');
 			$revisions = [];
+			$listings = [];
 			foreach ($folders as $sourcePath => $source) {
-				$revisions[] = [$sourcePath, $source->getId(), $source->getEtag()];
+				$listings[$sourcePath] = $source->getDirectoryListing();
+				foreach ($listings[$sourcePath] as $file) {
+					if ($file instanceof File && self::isMedia($file->getName())) {
+						$revisions[$sourcePath][] = [$file->getName(), $file->getId(), $file->getEtag()];
+					}
+				}
 			}
+			// Include empty folders and paths in the key; listing order is immaterial.
+			foreach ($folders as $sourcePath => $source) {
+				$revisions[$sourcePath] ??= [];
+				sort($revisions[$sourcePath]);
+			}
+			ksort($revisions);
 			$key = hash('sha256', serialize([$this->userId(), $date, $sameDay, $revisions]));
 			$cached = !$refresh ? $cache?->get($key) : null;
 			if (is_array($cached)) {
@@ -128,7 +140,7 @@ class PhotoService {
 			}
 			$yearPhotos = [];
 			foreach ($folders as $sourcePath => $source) {
-				foreach ($source->getDirectoryListing() as $file) {
+				foreach ($listings[$sourcePath] as $file) {
 					if (!$file instanceof File || !self::isMedia($file->getName())) {
 						continue;
 					}
@@ -159,10 +171,6 @@ class PhotoService {
 		if (!$root instanceof Folder) return [];
 		$year = substr($date, 0, 4);
 		$month = substr($date, 5, 2);
-		$cache = $this->cacheFactory?->createDistributed('tagebuch-anniversary-v1');
-		$key = hash('sha256', serialize(['years', $this->userId(), $folder, $date, $root->getId(), $root->getEtag()]));
-		$cached = !$refresh ? $cache?->get($key) : null;
-		if (is_array($cached)) return $cached;
 		$years = [];
 		foreach ($root->getDirectoryListing() as $node) {
 			if (!$node instanceof Folder) continue;
@@ -171,7 +179,6 @@ class PhotoService {
 			if ($root->nodeExists($name . '/' . $month)) $years[] = $name;
 		}
 		rsort($years, SORT_STRING);
-		$cache?->set($key, $years, 86400);
 		return $years;
 	}
 
