@@ -87,7 +87,7 @@ class PageController extends Controller {
 			];
 		}
 		$startUrl = $this->urlGenerator->linkToRoute('tagebuch.page.index');
-		$scope = rtrim($startUrl, '/') . '/';
+		$scope = rtrim($startUrl, '/');
 		return new JSONResponse([
 			'name' => 'Tagebuch',
 			'short_name' => 'Tagebuch',
