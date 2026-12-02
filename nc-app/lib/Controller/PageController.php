@@ -88,14 +88,12 @@ class PageController extends Controller {
 		}
 		$startUrl = $this->urlGenerator->linkToRoute('tagebuch.page.index');
 		$scope = rtrim($startUrl, '/') . '/';
-		$startUrl = $scope;
 		return new JSONResponse([
 			'name' => 'Tagebuch',
 			'short_name' => 'Tagebuch',
 			'description' => 'Privates Tagebuch in deiner Nextcloud',
 			'start_url' => $startUrl,
 			'scope' => $scope,
-			'id' => $scope,
 			'display' => 'standalone',
 			'background_color' => '#1f2d3d',
 			'theme_color' => '#3584e4',
