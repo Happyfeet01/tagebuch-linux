@@ -188,6 +188,7 @@ class PhotoServiceTest extends TestCase {
 		self::assertCount(1, $first);
 		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023'));
 		$etag = 'changed';
+		$first[0]['etag'] = $etag;
 		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023'));
 		self::assertSame($first, $svc->photosForDay('2026-11-18', false, '2023', true));
 	}
