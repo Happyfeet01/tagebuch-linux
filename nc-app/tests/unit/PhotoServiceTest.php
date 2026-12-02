@@ -143,4 +143,23 @@ class PhotoServiceTest extends TestCase {
 		$this->assertSame('video/quicktime', PhotoService::mimeFor('film.mov'));
 		$this->assertSame('application/octet-stream', PhotoService::mimeFor('datei.bin'));
 	}
+
+	public function testYearDiscoveryDoesNotReadMedia(): void {
+		$svc = $this->service();
+		$old = $this->folder('2023');
+		$old->expects(self::never())->method('getDirectoryListing');
+		$root = $this->folder('Fotos', [$old, $this->folder('2024'), $this->folder('2026'), $this->folder('other')], ['2023/12', '2024/12', '2026/12']);
+		$this->userFolder->method('nodeExists')->willReturn(true);
+		$this->userFolder->method('get')->willReturn($root);
+		self::assertSame(['2024', '2023'], $svc->anniversaryYears('2026-12-02'));
+	}
+
+	public function testAnniversaryScanOnlyReadsSelectedYear(): void {
+		$svc = $this->service();
+		$month = $this->folder('12', [$this->file('2024-12-02.jpg')]);
+		$root = $this->folder('Fotos', [$this->folder('2023'), $this->folder('2024')], ['2023/12', '2024/12'], ['2024/12' => $month]);
+		$this->userFolder->method('nodeExists')->willReturn(true);
+		$this->userFolder->method('get')->willReturn($root);
+		self::assertSame(['2024-12-02.jpg'], array_column($svc->photosForDay('2026-12-02', false, '2024'), 'name'));
+	}
 }
