@@ -90,7 +90,8 @@ export const api = {
 	attachmentData: (date: string, name: string) =>
 		axios.get(generateOcsUrl(`/apps/tagebuch/api/entry/${date}/attachment/${encodeURIComponent(name)}`), { responseType: 'arraybuffer' })
 			.then((r) => r.data as ArrayBuffer),
-	onThisDayPhotos: () => unwrap<Photo[]>(axios.get(generateOcsUrl('/apps/tagebuch/api/on-this-day/photos'))),
+	onThisDayYears: (signal?: AbortSignal) => unwrap<string[]>(axios.get(generateOcsUrl('/apps/tagebuch/api/on-this-day/years'), { signal })),
+	onThisDayPhotos: (year?: string, signal?: AbortSignal) => unwrap<Photo[]>(axios.get(generateOcsUrl('/apps/tagebuch/api/on-this-day/photos'), { params: { year }, signal })),
 	photoLocation: (path: string) => unwrap<{ location: { lat: number, lon: number } | null }>(
 		axios.get(generateOcsUrl('/apps/tagebuch/api/photo-location'), { params: { path } })),
 	photoData: (path: string, signal?: AbortSignal, version?: string) =>
