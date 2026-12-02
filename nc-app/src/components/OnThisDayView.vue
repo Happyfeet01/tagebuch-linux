@@ -12,7 +12,7 @@ const photos = ref<Record<string, Photo[]>>({})
 const yearErrors = ref<Record<string, boolean>>({})
 const yearLoading = ref('')
 let yearController: AbortController | undefined
-const listController = new AbortController()
+let listController: AbortController | undefined
 const loading = ref(true)
 const listError = ref(false)
 const selected = ref('')
@@ -30,14 +30,14 @@ const groups = computed(() => years.value.map(year => {
 const visible = computed(() => groups.value.find(group => group.year === selected.value)
 	?.items.slice(page.value * pageSize, (page.value + 1) * pageSize) ?? [])
 
-async function loadYear(year: string) {
+async function loadYear(year: string, refresh = false) {
 	yearController?.abort()
 	const controller = new AbortController()
 	yearController = controller
 	yearLoading.value = year
 	yearErrors.value[year] = false
 	try {
-		const items = await api.onThisDayPhotos(year, controller.signal)
+		const items = await api.onThisDayPhotos(year, controller.signal, refresh)
 		if (!controller.signal.aborted) photos.value[year] = items
 	} catch {
 		if (!controller.signal.aborted) yearErrors.value[year] = true
@@ -76,27 +76,42 @@ watch(visible, (items, _, cleanup) => {
 	})()
 })
 
-async function loadYears() {
+async function loadYears(refresh = false) {
+	listController?.abort()
+	const controller = new AbortController()
+	listController = controller
 	loading.value = true
 	listError.value = false
 	try {
-		years.value = await api.onThisDayYears(listController.signal)
+		const result = await api.onThisDayYears(controller.signal, refresh)
+		if (!controller.signal.aborted) years.value = result
 	} catch {
-		if (!listController.signal.aborted) listError.value = true
+		if (!controller.signal.aborted) listError.value = true
 	} finally {
-		loading.value = false
+		if (listController === controller) loading.value = false
 	}
 }
-onMounted(loadYears)
-onUnmounted(() => { listController.abort(); yearController?.abort() })
+
+async function refreshMedia() {
+	yearController?.abort()
+	yearLoading.value = ''
+	photos.value = {}
+	yearErrors.value = {}
+	page.value = 0
+	await loadYears(true)
+	if (selected.value && years.value.includes(selected.value)) await loadYear(selected.value, true)
+	else selected.value = ''
+}
+onMounted(() => loadYears())
+onUnmounted(() => { listController?.abort(); yearController?.abort() })
 </script>
 
 <template>
 	<div class="onthisday">
 		<div  class="gallery">
-			<h3>Fotos &amp; Videos an diesem Tag</h3>
+			<div class="gallery-heading"><h3>Fotos &amp; Videos an diesem Tag</h3><button type="button" :disabled="loading || !!yearLoading" @click="refreshMedia">Aktualisieren</button></div>
 			<p v-if="loading" class="hint">Lade Jahresübersicht …</p>
-			<p v-else-if="listError" role="status">Die Jahresübersicht konnte nicht geladen werden. <button type="button" @click="loadYears">Erneut versuchen</button></p>
+			<p v-else-if="listError" role="status">Die Jahresübersicht konnte nicht geladen werden. <button type="button" @click="loadYears()">Erneut versuchen</button></p>
 			<p v-else-if="!groups.length" class="hint">Keine passenden Jahresordner gefunden.</p>
 			<section v-for="group in groups" :key="group.year">
 				<button type="button" class="folder" :aria-expanded="selected === group.year" @click="toggle(group.year)">
@@ -140,6 +155,7 @@ onUnmounted(() => { listController.abort(); yearController?.abort() })
 	flex-direction: column;
 	gap: 16px;
 }
+.gallery-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .gallery h3 {
 	margin: 0 0 8px;
 }
