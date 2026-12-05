@@ -89,4 +89,24 @@ class MailInParserTest extends TestCase {
 		$raw = "Content-Type: text/plain; charset=ISO-8859-1\nContent-Transfer-Encoding: quoted-printable\n\nGr=FC=DFe";
 		$this->assertSame('Grüße', MailInParser::extractBody($raw));
 	}
+
+	public function testInlinePngAndTextSegments(): void {
+		$png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=';
+		$raw = "Content-Type: multipart/mixed; boundary=x\r\n\r\n"
+			. "--x\r\nContent-Type: text/plain\r\n\r\nErster Absatz\r\n"
+			. "--x\r\nContent-Type: image/png\r\nContent-Disposition: inline; filename=photo.png\r\nContent-Transfer-Encoding: base64\r\n\r\n" . $png . "\r\n"
+			. "--x\r\nContent-Type: text/plain\r\n\r\nZweiter Absatz\r\n--x--\r\n";
+		$this->assertSame("Erster Absatz\n\nZweiter Absatz", MailInParser::extractBody($raw));
+		$media = MailInParser::extractMedia($raw);
+		$this->assertCount(1, $media);
+		$this->assertSame(base64_decode($png), $media[0]['content']);
+		$this->assertStringEndsWith('.png', $media[0]['name']);
+	}
+	public function testRejectDisguisedMedia(): void {
+		$this->expectException(\UnexpectedValueException::class);
+		MailInParser::extractMedia("Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n" . base64_encode('<?php echo 1;'));
+	}
+	public function testExternalImageIsNotFetched(): void {
+		$this->assertSame([], MailInParser::extractMedia("Content-Type: text/html\r\n\r\n<img src=\"https://example.invalid/pixel.png\">"));
+	}
 }

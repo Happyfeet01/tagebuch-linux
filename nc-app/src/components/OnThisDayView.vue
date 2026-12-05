@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InlineMail from './InlineMail.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, type Entry, type Photo } from '../api'
 import { mimeForName, decryptPayload, attachmentName, decryptFile, isEncryptedAttachment } from '../crypto'
@@ -136,7 +137,8 @@ onUnmounted(() => { listController?.abort(); yearController?.abort() })
 					<p class="hint">{{ formatDate(entry.date, entry.time?.slice(0, 5) || null) }}</p>
 					<h3>{{ entry.heading || 'Erinnerung' }}</h3>
 					<p v-if="entry.rating !== null" class="rating">{{ stars(entry.rating) }}</p>
-					<p class="memory-text">{{ entry.body }}</p>
+					<InlineMail v-if="entry.body.includes('[[tagebuch-media:')" :body="entry.body" :date="entry.date" :attachments="entry.attachments" />
+					<p v-else class="memory-text">{{ entry.body }}</p>
 					<div v-if="entry.attachments.length" class="grid">
 						<div v-for="path in entry.attachments" :key="path">
 							<template v-if="attachmentUrls[attachmentKey(entry, path)]">

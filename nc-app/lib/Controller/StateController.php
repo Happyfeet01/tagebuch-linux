@@ -15,7 +15,7 @@ use OCP\IDBConnection;
 use OCP\IRequest;
 
 class StateController extends OCSController {
-	public function __construct(string $appName, IRequest $request, private IDBConnection $db, private string $userId, private CorsOriginPolicy $corsOrigins) {
+	public function __construct(string $appName, IRequest $request, private IDBConnection $db, private string $userId, private CorsOriginPolicy $corsOrigins, private \OCP\Lock\ILockingProvider $locking) {
 		parent::__construct($appName, $request);
 	}
 
@@ -40,6 +40,21 @@ class StateController extends OCSController {
 	#[NoAdminRequired]
 	#[ApiRoute(verb: 'PUT', url: '/api/state/{key}')]
 	public function put(string $key, string $revision, string $payload): DataResponse {
+		if ($key !== 'vault') return $this->writeState($key, $revision, $payload);
+		$lock = 'tagebuch/vault/' . hash('sha256', $this->userId);
+		try {
+			$this->locking->acquireLock($lock, \OCP\Lock\ILockingProvider::LOCK_EXCLUSIVE);
+		} catch (\OCP\Lock\LockedException $e) {
+			return new DataResponse(['error' => 'Import in progress'], 409);
+		}
+		try {
+			return $this->writeState($key, $revision, $payload);
+		} finally {
+			$this->locking->releaseLock($lock, \OCP\Lock\ILockingProvider::LOCK_EXCLUSIVE);
+		}
+	}
+
+	private function writeState(string $key, string $revision, string $payload): DataResponse {
 		$isVault = $key === 'vault';
 		if (!($isVault || preg_match('/^draft-\d{4}-\d{2}-\d{2}-(?:new|\d+)$/D', $key))
 			|| ($isVault && ($revision !== '' || $payload === ''))) {

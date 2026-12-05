@@ -75,6 +75,8 @@ async function cachedMetadata<T>(key: string, fetch: () => Promise<T>, ttl: numb
 }
 
 export const api = {
+	mailImportStatus: () => unwrap<Record<string, string>>(axios.get(generateOcsUrl('/apps/tagebuch/api/mail-import/status'))),
+	runMailImport: () => unwrap<Record<string, string>>(axios.post(generateOcsUrl('/apps/tagebuch/api/mail-import/run'))),
 	dayContext: (date: string, calendar: string) =>
 		unwrap<{ calendars: { id: string, name: string }[], events: string[], photos: Photo[] }>(
 			axios.get(generateOcsUrl('/apps/tagebuch/api/day-context'), { params: { date, calendar, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } })),
