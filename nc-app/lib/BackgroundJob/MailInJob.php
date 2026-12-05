@@ -128,13 +128,16 @@ class MailInJob extends TimedJob {
 						$this->logger->warning('Tagebuch Mail-in: message skipped (missing, invalid or expired token)', ['app' => Application::APP_ID]);
 						continue;
 					}
-					$body = MailInParser::extractBody($raw);
+					$body = MailInParser::extractOrderedBody($raw);
 					$media = MailInParser::extractMedia($raw);
 					if (trim($body) === '' && $media === []) {
 						$failed++;
 						$this->logger->warning('Tagebuch Mail-in: message skipped (empty or unsupported MIME body)', ['app' => Application::APP_ID]);
 						continue;
 					}
+					$vaultLock = 'tagebuch/vault/' . hash('sha256', $info['user']);
+					$this->locking->acquireLock($vaultLock, \OCP\Lock\ILockingProvider::LOCK_EXCLUSIVE);
+					try {
 					$this->db->beginTransaction();
 					try {
 						$q = $this->db->getQueryBuilder();
@@ -161,6 +164,9 @@ class MailInJob extends TimedJob {
 					} catch (\Throwable $e) {
 						$this->db->rollBack();
 						throw $e;
+					}
+					} finally {
+						$this->locking->releaseLock($vaultLock, \OCP\Lock\ILockingProvider::LOCK_EXCLUSIVE);
 					}
 					$imported++;
 					imap_setflag_full($stream, (string) $id, '\\Seen', ST_UID);
@@ -193,7 +199,9 @@ class MailInJob extends TimedJob {
 		}
 		$attachments = [];
 		foreach ($media as $file) {
-			$attachments[] = $service->addAttachment($date, $file['name'], $file['content'], true);
+			$path = $service->addAttachment($date, $file['name'], $file['content'], true);
+			$attachments[] = $path;
+			$body = str_replace('[[tagebuch-media:' . $file['name'] . ']]', '[[tagebuch-media:' . basename($path) . ']]', $body);
 		}
 		$service->saveEntry(['date' => $date, 'time' => $time, 'heading' => 'Per E-Mail', 'body' => $body, 'attachments' => $attachments]);
 	}
