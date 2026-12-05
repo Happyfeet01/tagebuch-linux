@@ -161,7 +161,7 @@ class EntryService {
 		];
 	}
 
-	public function addAttachment(string $date, string $filename, string $content): string {
+	public function addAttachment(string $date, string $filename, string $content, bool $reuseIdentical = false): string {
 		$userFolder = $this->rootFolder->getUserFolder($this->userId());
 		if (!$userFolder->nodeExists(self::ASSETS_DIR)) {
 			$userFolder->newFolder(self::ASSETS_DIR);
@@ -181,6 +181,12 @@ class EntryService {
 		$name = basename($filename);
 		$counter = 1;
 		while ($assets->nodeExists($name)) {
+			if ($reuseIdentical) {
+				$node = $assets->get($name);
+				if ($node instanceof File && hash_equals(hash('sha256', $content), hash('sha256', (string) $node->getContent()))) {
+					return $assetsName . '/' . $name;
+				}
+			}
 			$path = pathinfo($filename);
 			$name = $path['filename'] . '-' . $counter . (isset($path['extension']) ? '.' . $path['extension'] : '');
 			$counter++;
