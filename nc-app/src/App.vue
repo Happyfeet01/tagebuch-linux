@@ -19,6 +19,9 @@ const startupError = ref('')
 const view = ref<View>('timeline')
 const entries = ref<Entry[]>([])
 const onThisDayEntries = ref<Entry[]>([])
+const memoriesLoading = ref(false)
+const memoriesError = ref(false)
+let reloadGeneration = 0
 const fresh = ref(false)
 const editorId = ref<number>()
 const editorDate = ref<string | null>(null)
@@ -38,8 +41,19 @@ const chooseDate = async () => {
 }
 
 const reload = async () => {
-	entries.value = await api.entries()
-	onThisDayEntries.value = await api.onThisDay()
+	const generation = ++reloadGeneration
+	memoriesLoading.value = true
+	memoriesError.value = false
+	// Independent requests: a slow anniversary endpoint must not block startup.
+	void api.onThisDay().then(rows => {
+		if (generation === reloadGeneration) onThisDayEntries.value = rows
+	}).catch(() => {
+		if (generation === reloadGeneration) memoriesError.value = true
+	}).finally(() => {
+		if (generation === reloadGeneration) memoriesLoading.value = false
+	})
+	const rows = await api.entries()
+	if (generation === reloadGeneration) entries.value = rows
 }
 
 const openEntry = (entry: Entry) => {
@@ -119,11 +133,13 @@ onMounted(async () => {
 					@open="openEntry"
 				/>
 				<CalendarView v-else-if="view === 'calendar'" :entries="entries" @select="openDate" />
+				<div v-else-if="view === 'onthisday'">
+				<p v-if="memoriesLoading" role="status">Erinnerungen werden geladen …</p>
+				<p v-else-if="memoriesError" role="status">Einträge konnten nicht aktualisiert werden. <button type="button" @click="reload">Erneut versuchen</button></p>
 				<OnThisDayView
-					v-else-if="view === 'onthisday'"
 					:entries="onThisDayEntries"
 					@open="openEntry"
-				/>
+				/></div>
 				<JournalBrowser v-else-if="view === 'browse'" :entries="entries" @open="openEntry" />
 				<SearchView v-else-if="view === 'search'" @open="openEntry" />
 				<SettingsView :entries="entries" v-else-if="view === 'settings'" @imported="reload" />
