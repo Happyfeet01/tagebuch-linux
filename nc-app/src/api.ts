@@ -58,6 +58,22 @@ export interface Stats {
 	per_month: Record<string, number>
 }
 
+// Short-lived metadata only, in this app instance. Never cache decrypted entries or blobs.
+const metadata = new Map<string, { expires: number, value: unknown }>()
+let metadataGeneration = 0
+function invalidateMetadata() {
+	metadataGeneration++
+	metadata.clear()
+}
+async function cachedMetadata<T>(key: string, fetch: () => Promise<T>, ttl: number, refresh = false): Promise<T> {
+	const hit = metadata.get(key)
+	if (!refresh && hit && hit.expires > Date.now()) return structuredClone(hit.value) as T
+	const generation = metadataGeneration
+	const value = await fetch()
+	if (generation === metadataGeneration) metadata.set(key, { expires: Date.now() + ttl, value: structuredClone(value) })
+	return value
+}
+
 export const api = {
 	dayContext: (date: string, calendar: string) =>
 		unwrap<{ calendars: { id: string, name: string }[], events: string[], photos: Photo[] }>(
@@ -90,15 +106,19 @@ export const api = {
 	attachmentData: (date: string, name: string) =>
 		axios.get(generateOcsUrl(`/apps/tagebuch/api/entry/${date}/attachment/${encodeURIComponent(name)}`), { responseType: 'arraybuffer' })
 			.then((r) => r.data as ArrayBuffer),
-	onThisDayYears: (signal?: AbortSignal, refresh = false) => unwrap<string[]>(axios.get(generateOcsUrl('/apps/tagebuch/api/on-this-day/years'), { signal, params: { refresh: refresh ? 1 : 0 } })),
-	onThisDayPhotos: (year?: string, signal?: AbortSignal, refresh = false) => unwrap<Photo[]>(axios.get(generateOcsUrl('/apps/tagebuch/api/on-this-day/photos'), { params: { year, refresh: refresh ? 1 : 0 }, signal })),
+	onThisDayYears: (signal?: AbortSignal, refresh = false) => cachedMetadata('years:' + new Date().toDateString(), () => unwrap<string[]>(axios.get(generateOcsUrl('/apps/tagebuch/api/on-this-day/years'), { signal, params: { refresh: refresh ? 1 : 0 } })), 60000, refresh),
+	onThisDayPhotos: (year?: string, signal?: AbortSignal, refresh = false) => cachedMetadata('photos:' + new Date().toDateString() + ':' + (year ?? ''), () => unwrap<Photo[]>(axios.get(generateOcsUrl('/apps/tagebuch/api/on-this-day/photos'), { params: { year, refresh: refresh ? 1 : 0 }, signal })), 60000, refresh),
 	photoLocation: (path: string) => unwrap<{ location: { lat: number, lon: number } | null }>(
 		axios.get(generateOcsUrl('/apps/tagebuch/api/photo-location'), { params: { path } })),
 	photoData: (path: string, signal?: AbortSignal, version?: string) =>
 		axios.get(generateOcsUrl('/apps/tagebuch/api/photo'), { params: { path, version }, signal, responseType: 'arraybuffer' })
 			.then((r) => r.data as ArrayBuffer),
 	settings: () => unwrap<Settings>(axios.get(generateOcsUrl('/apps/tagebuch/api/settings'))),
-	saveSettings: (s: Partial<Settings>) => unwrap<Record<string, string>>(axios.post(generateOcsUrl('/apps/tagebuch/api/settings'), s)),
+	saveSettings: async (s: Partial<Settings>) => {
+		const result = await unwrap<Record<string, string>>(axios.post(generateOcsUrl('/apps/tagebuch/api/settings'), s))
+		invalidateMetadata()
+		return result
+	},
 	tokenInfo: (t: string) => unwrap<{ user: string, date: string }>(axios.get(generateOcsUrl('/apps/tagebuch/api/token/' + t))),
 }
 
