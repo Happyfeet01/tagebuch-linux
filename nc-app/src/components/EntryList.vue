@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { displayPlace } from '../placeNames'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { decryptPayload } from '../crypto'
 import type { Entry } from '../api'
 import { formatDate, stars } from '../api'
 
 const props = defineProps<{ entries: Entry[], emptyText: string, details?: boolean, resolved?: boolean }>()
 const display = ref<Entry[]>([])
+const limit = ref(40)
+const visible = computed(() => display.value.slice(0, limit.value))
 watch(() => props.entries, async (rows, _, onCleanup) => {
 	let current = true
 	onCleanup(() => { current = false })
@@ -24,7 +26,7 @@ const emit = defineEmits<{ open: [entry: Entry] }>()
 	<div class="entry-list">
 		<p v-if="entries.length === 0" class="empty">{{ emptyText }}</p>
 		<button
-			v-for="entry in display"
+			v-for="entry in visible"
 			:key="entry.id ?? entry.date + (entry.time ?? '')"
 			class="entry-row"
 			type="button"
@@ -35,9 +37,10 @@ const emit = defineEmits<{ open: [entry: Entry] }>()
 			<span class="entry-title">{{ entry.heading || firstLine(entry.body) || '(ohne Text)' }}</span>
 			<span v-if="details && displayPlace(entry.location)" class="entry-tags">{{ displayPlace(entry.location) }}</span>
 			<span v-if="details && entry.attachments.length" class="entry-tags">{{ entry.attachments.length }} {{ entry.attachments.length === 1 ? 'Anhang' : 'Anhänge' }}</span>
-			<span v-if="entry.heading && entry.body" class="entry-preview">{{ entry.body }}</span>
+			<span v-if="entry.heading && entry.body" class="entry-preview">{{ entry.body.slice(0, 320) }}</span>
 			<span v-for="tag in entry.tags" :key="tag" class="entry-tag">#{{ tag }}</span>
 		</button>
+		<button v-if="display.length > limit" type="button" @click="limit += 40">Weitere Einträge laden ({{ display.length - limit }})</button>
 	</div>
 </template>
 
