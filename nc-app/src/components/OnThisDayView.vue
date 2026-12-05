@@ -15,8 +15,7 @@ let yearController: AbortController | undefined
 let listController: AbortController | undefined
 const loading = ref(true)
 const listError = ref(false)
-const selected = ref('')
-const page = ref(0)
+const pages = ref<Record<string, number>>({})
 const pageSize = 12
 const urls = ref<Record<string, string>>({})
 const isVideo = (name: string) => mimeForName(name).startsWith('video/')
@@ -55,8 +54,7 @@ async function previewAttachment(entry: Entry, path: string) {
 	finally { if (alive) attachmentBusy.value[key] = false }
 }
 onUnmounted(() => { alive = false; Object.values(attachmentUrls.value).forEach(url => URL.revokeObjectURL(url)) })
-const visible = computed(() => groups.value.find(group => group.year === selected.value)
-	?.items.slice(page.value * pageSize, (page.value + 1) * pageSize) ?? [])
+const visible = (year: string, items: Photo[]) => items.slice((pages.value[year] ?? 0) * pageSize, ((pages.value[year] ?? 0) + 1) * pageSize)
 
 async function loadYear(year: string, refresh = false) {
 	yearController?.abort()
@@ -74,35 +72,26 @@ async function loadYear(year: string, refresh = false) {
 	}
 }
 
-function toggle(year: string) {
-	yearController?.abort()
-	yearLoading.value = ''
-	page.value = 0
-	selected.value = selected.value === year ? '' : year
-	if (selected.value && !(year in photos.value)) void loadYear(year)
+const photoBusy = ref<Record<string, boolean>>({})
+async function previewPhoto(item: Photo) {
+	if (photoBusy.value[item.path] || urls.value[item.path]) return
+	photoBusy.value[item.path] = true
+	try {
+		const data = await api.photoData(item.path, undefined, item.etag)
+		if (alive) urls.value[item.path] = URL.createObjectURL(new Blob([data], { type: mimeForName(item.name) }))
+	} catch { if (alive) urls.value[item.path] = '' }
+	finally { if (alive) photoBusy.value[item.path] = false }
 }
-
-watch(visible, (items, _, cleanup) => {
-	const controller = new AbortController()
-	const loaded: Record<string, string> = {}
-	urls.value = {}
-	cleanup(() => {
-		controller.abort()
-		Object.values(loaded).forEach(url => { if (url) URL.revokeObjectURL(url) })
-	})
-	void (async () => {
-	for (const item of items) {
-		if (controller.signal.aborted) break
-		await api.photoData(item.path, controller.signal, item.etag).then(data => {
-			if (controller.signal.aborted) return
-			loaded[item.path] = URL.createObjectURL(new Blob([data], { type: mimeForName(item.name) }))
-			urls.value[item.path] = loaded[item.path]
-		}).catch(() => {
-			if (!controller.signal.aborted) urls.value[item.path] = ''
-		})
+onUnmounted(() => Object.values(urls.value).forEach(url => URL.revokeObjectURL(url)))
+let generation = 0
+async function loadAll(refresh = false) {
+	const current = ++generation
+	await loadYears(refresh)
+	for (const year of years.value) {
+		if (!alive || current !== generation) break
+		await loadYear(year, refresh)
 	}
-	})()
-})
+}
 
 async function loadYears(refresh = false) {
 	listController?.abort()
@@ -122,30 +111,29 @@ async function loadYears(refresh = false) {
 
 async function refreshMedia() {
 	yearController?.abort()
-	yearLoading.value = ''
 	photos.value = {}
 	yearErrors.value = {}
-	page.value = 0
-	await loadYears(true)
-	if (selected.value && years.value.includes(selected.value)) await loadYear(selected.value, true)
-	else selected.value = ''
+	pages.value = {}
+	Object.values(urls.value).forEach(url => URL.revokeObjectURL(url))
+	urls.value = {}
+	await loadAll(true)
 }
-onMounted(() => loadYears())
+onMounted(() => loadAll())
 onUnmounted(() => { listController?.abort(); yearController?.abort() })
 </script>
 
 <template>
 	<div class="onthisday">
 		<div  class="gallery">
-			<div class="gallery-heading"><h3>Erinnerungen an diesem Tag</h3><button type="button" :disabled="loading || !!yearLoading" @click="refreshMedia">Aktualisieren</button></div>
+			<div class="gallery-heading"><h3>Erinnerungen an diesem Tag</h3><button type="button" :disabled="loading || !!yearLoading || Object.values(photoBusy).some(Boolean)" @click="refreshMedia">Aktualisieren</button></div>
 			<p v-if="loading" class="hint">Lade Jahresübersicht …</p>
-			<p v-else-if="listError" role="status">Die Jahresübersicht konnte nicht geladen werden. <button type="button" @click="loadYears()">Erneut versuchen</button></p>
+			<p v-else-if="listError" role="status">Die Jahresübersicht konnte nicht geladen werden. <button type="button" @click="loadAll()">Erneut versuchen</button></p>
 			<p v-else-if="!groups.length" class="hint">Keine Erinnerungen gefunden.</p>
 			<section v-for="group in groups" :key="group.year" class="memory-year">
-				<h2>{{ group.year }}</h2>
+				<header class="year-heading"><h2>{{ group.year }}</h2><span class="hint">Vor {{ new Date().getFullYear() - Number(group.year) }} {{ new Date().getFullYear() - Number(group.year) === 1 ? 'Jahr' : 'Jahren' }}</span></header>
 				<p v-if="!group.entries.length" class="hint">Keine Tagebucheinträge vorhanden.</p>
 				<article v-for="entry in group.entries" :key="entry.id ?? entry.date + (entry.time ?? '')" class="memory-entry">
-					<p class="hint">{{ formatDate(entry.date, entry.time) }}</p>
+					<p class="hint">{{ formatDate(entry.date, entry.time?.slice(0, 5) || null) }}</p>
 					<h3>{{ entry.heading || 'Erinnerung' }}</h3>
 					<p v-if="entry.rating !== null" class="rating">{{ stars(entry.rating) }}</p>
 					<p class="memory-text">{{ entry.body }}</p>
@@ -161,29 +149,23 @@ onUnmounted(() => { listController?.abort(); yearController?.abort() })
 					</div>
 					<button type="button" @click="emit('open', entry)">Vollständigen Eintrag öffnen</button>
 				</article>
-				<button v-if="years.includes(group.year)" type="button" class="folder" :aria-expanded="selected === group.year" @click="toggle(group.year)">
-					<span aria-hidden="true">📁</span>
-					<strong>Weitere Fotos &amp; Videos</strong>
-					<span v-if="group.loaded">{{ group.images }} {{ group.images === 1 ? 'Bild' : 'Bilder' }}<template v-if="group.videos"> · {{ group.videos }} {{ group.videos === 1 ? 'Video' : 'Videos' }}</template></span>
-					<span v-else>Zum Laden öffnen</span>
-				</button>
-				<div v-if="selected === group.year">
+				<div v-if="years.includes(group.year)" class="day-media">
 					<p v-if="yearLoading === group.year" role="status">Lade Medien für {{ group.year }} …</p>
-					<p v-else-if="yearErrors[group.year]" role="status">Medien konnten nicht geladen werden. <button type="button" @click="loadYear(group.year)">Erneut versuchen</button></p>
+					<p v-else-if="yearErrors[group.year]" role="status">Medien konnten nicht geladen werden. <button type="button" :disabled="!!yearLoading" @click="loadYear(group.year)">Erneut versuchen</button></p>
 					<p v-else-if="group.loaded && !group.items.length" class="hint">Keine Medien an diesem Tag.</p>
 					<div class="grid">
-						<template v-for="p in visible" :key="p.path">
+						<template v-for="p in visible(group.year, group.items)" :key="p.path">
 							<a v-if="urls[p.path]" :href="urls[p.path]" target="_blank" rel="noopener" class="tile" :aria-label="p.name">
 								<video v-if="isVideo(p.name)" :src="urls[p.path]" muted preload="metadata" />
 								<img v-else :src="urls[p.path]" :alt="p.name">
 							</a>
-							<span v-else class="tile filename">{{ urls[p.path] === '' ? 'Laden fehlgeschlagen' : 'Lädt …' }} · {{ p.name }}</span>
+							<button v-else type="button" class="tile filename" :disabled="photoBusy[p.path]" @click="previewPhoto(p)">{{ photoBusy[p.path] ? 'Lädt …' : urls[p.path] === '' ? 'Erneut laden' : p.name }}</button>
 						</template>
 					</div>
 					<div v-if="group.items.length > pageSize" class="pages">
-						<button type="button" :disabled="page === 0" @click="page--">Zurück</button>
-						<span aria-live="polite">{{ page + 1 }} / {{ Math.ceil(group.items.length / pageSize) }}</span>
-						<button type="button" :disabled="(page + 1) * pageSize >= group.items.length" @click="page++">Weiter</button>
+						<button type="button" :disabled="(pages[group.year] ?? 0) === 0" @click="pages[group.year] = (pages[group.year] ?? 0) - 1">Zurück</button>
+						<span aria-live="polite">{{ (pages[group.year] ?? 0) + 1 }} / {{ Math.ceil(group.items.length / pageSize) }}</span>
+						<button type="button" :disabled="((pages[group.year] ?? 0) + 1) * pageSize >= group.items.length" @click="pages[group.year] = (pages[group.year] ?? 0) + 1">Weiter</button>
 					</div>
 				</div>
 			</section>
@@ -197,9 +179,11 @@ onUnmounted(() => { listController?.abort(); yearController?.abort() })
 	flex-direction: column;
 	gap: 16px;
 }
-.memory-year { display: grid; gap: 10px; }
-.memory-entry { padding: 14px; border: 1px solid var(--color-border); border-radius: var(--border-radius-large); min-width: 0; }
-.memory-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
+.memory-year { display: grid; gap: 12px; padding: 18px 0; border-top: 1px solid var(--color-border); }
+.year-heading { display: flex; align-items: baseline; gap: 12px; }
+.year-heading h2 { margin: 0; font-size: 1.5rem; }
+.memory-entry { padding: 14px; border: 0; background: var(--color-background-hover); border-radius: 14px; min-width: 0; }
+.memory-text { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .rating { color: var(--color-text-maxcontrast); }
 .attachment-preview { width: 100%; max-height: 180px; object-fit: contain; }
 .attachment-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -218,8 +202,8 @@ onUnmounted(() => { listController?.abort(); yearController?.abort() })
 .tile {
 	position: relative;
 	display: block;
-	border: 1px solid var(--color-border);
-	border-radius: var(--border-radius-large);
+	border: 0;
+	border-radius: 12px;
 	overflow: hidden;
 	aspect-ratio: 1;
 	background: var(--color-main-background);
