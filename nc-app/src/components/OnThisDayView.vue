@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, type Entry, type Photo } from '../api'
-import { mimeForName } from '../crypto'
-import EntryList from './EntryList.vue'
+import { mimeForName, decryptPayload, attachmentName, decryptFile, isEncryptedAttachment } from '../crypto'
+import { formatDate, stars } from '../api'
 
 const props = defineProps<{ entries: Entry[] }>()
 const emit = defineEmits<{ open: [entry: Entry] }>()
@@ -21,12 +21,40 @@ const pageSize = 12
 const urls = ref<Record<string, string>>({})
 const isVideo = (name: string) => mimeForName(name).startsWith('video/')
 
-const groups = computed(() => years.value.map(year => {
+const displayEntries = ref<Entry[]>([])
+watch(() => props.entries, async (entries, _, cleanup) => {
+	let active = true
+	cleanup(() => { active = false })
+	const rows = await Promise.all(entries.map(async entry => {
+		if (!entry.encrypted) return entry
+		const payload = await decryptPayload(entry.body)
+		return payload ? { ...entry, ...payload } : { ...entry, heading: 'Verschlüsselter Eintrag', body: '', attachments: [] }
+	}))
+	if (active) displayEntries.value = rows
+}, { immediate: true })
+const groups = computed(() => [...new Set([...years.value, ...displayEntries.value.map(e => e.date.slice(0, 4))])].sort().reverse().map(year => {
 	const items = photos.value[year] ?? []
 	const videos = items.filter(photo => isVideo(photo.name)).length
-	return { year, items, images: items.length - videos, videos, loaded: year in photos.value }
+	return { year, entries: displayEntries.value.filter(e => e.date.startsWith(year + '-')), items, images: items.length - videos, videos, loaded: year in photos.value }
 }))
 
+const attachmentUrls = ref<Record<string, string>>({})
+const attachmentKey = (entry: Entry, path: string) => entry.date + '/' + path
+const attachmentBusy = ref<Record<string, boolean>>({})
+let alive = true
+async function previewAttachment(entry: Entry, path: string) {
+	const key = attachmentKey(entry, path)
+	if (attachmentBusy.value[key] || attachmentUrls.value[key]) return
+	attachmentBusy.value[key] = true
+	try {
+		const stored = path.split('/').pop() ?? path
+		const data = await api.attachmentData(entry.date, stored)
+		const blob = isEncryptedAttachment(stored) ? await decryptFile(data, attachmentName(path)) : new Blob([data], { type: mimeForName(attachmentName(path)) })
+		if (alive) attachmentUrls.value[key] = URL.createObjectURL(blob)
+	} catch { if (alive) attachmentUrls.value[key] = '' }
+	finally { if (alive) attachmentBusy.value[key] = false }
+}
+onUnmounted(() => { alive = false; Object.values(attachmentUrls.value).forEach(url => URL.revokeObjectURL(url)) })
 const visible = computed(() => groups.value.find(group => group.year === selected.value)
 	?.items.slice(page.value * pageSize, (page.value + 1) * pageSize) ?? [])
 
@@ -109,14 +137,33 @@ onUnmounted(() => { listController?.abort(); yearController?.abort() })
 <template>
 	<div class="onthisday">
 		<div  class="gallery">
-			<div class="gallery-heading"><h3>Fotos &amp; Videos an diesem Tag</h3><button type="button" :disabled="loading || !!yearLoading" @click="refreshMedia">Aktualisieren</button></div>
+			<div class="gallery-heading"><h3>Erinnerungen an diesem Tag</h3><button type="button" :disabled="loading || !!yearLoading" @click="refreshMedia">Aktualisieren</button></div>
 			<p v-if="loading" class="hint">Lade Jahresübersicht …</p>
 			<p v-else-if="listError" role="status">Die Jahresübersicht konnte nicht geladen werden. <button type="button" @click="loadYears()">Erneut versuchen</button></p>
-			<p v-else-if="!groups.length" class="hint">Keine passenden Jahresordner gefunden.</p>
-			<section v-for="group in groups" :key="group.year">
-				<button type="button" class="folder" :aria-expanded="selected === group.year" @click="toggle(group.year)">
+			<p v-else-if="!groups.length" class="hint">Keine Erinnerungen gefunden.</p>
+			<section v-for="group in groups" :key="group.year" class="memory-year">
+				<h2>{{ group.year }}</h2>
+				<p v-if="!group.entries.length" class="hint">Keine Tagebucheinträge vorhanden.</p>
+				<article v-for="entry in group.entries" :key="entry.id ?? entry.date + (entry.time ?? '')" class="memory-entry">
+					<p class="hint">{{ formatDate(entry.date, entry.time) }}</p>
+					<h3>{{ entry.heading || 'Erinnerung' }}</h3>
+					<p v-if="entry.rating !== null" class="rating">{{ stars(entry.rating) }}</p>
+					<p class="memory-text">{{ entry.body }}</p>
+					<div v-if="entry.attachments.length" class="grid">
+						<div v-for="path in entry.attachments" :key="path">
+							<template v-if="attachmentUrls[attachmentKey(entry, path)]">
+								<img v-if="mimeForName(attachmentName(path)).startsWith('image/')" class="attachment-preview" :src="attachmentUrls[attachmentKey(entry, path)]" :alt="attachmentName(path)">
+								<video v-else-if="isVideo(attachmentName(path))" class="attachment-preview" :src="attachmentUrls[attachmentKey(entry, path)]" controls preload="metadata" />
+								<a v-else :href="attachmentUrls[attachmentKey(entry, path)]" :download="attachmentName(path)">{{ attachmentName(path) }}</a>
+							</template>
+							<button v-else type="button" class="attachment-button" :disabled="attachmentBusy[attachmentKey(entry, path)]" @click="previewAttachment(entry, path)">{{ attachmentBusy[attachmentKey(entry, path)] ? 'Lädt …' : attachmentUrls[attachmentKey(entry, path)] === '' ? 'Erneut laden' : attachmentName(path) }}</button>
+						</div>
+					</div>
+					<button type="button" @click="emit('open', entry)">Vollständigen Eintrag öffnen</button>
+				</article>
+				<button v-if="years.includes(group.year)" type="button" class="folder" :aria-expanded="selected === group.year" @click="toggle(group.year)">
 					<span aria-hidden="true">📁</span>
-					<strong>{{ group.year }}</strong>
+					<strong>Weitere Fotos &amp; Videos</strong>
 					<span v-if="group.loaded">{{ group.images }} {{ group.images === 1 ? 'Bild' : 'Bilder' }}<template v-if="group.videos"> · {{ group.videos }} {{ group.videos === 1 ? 'Video' : 'Videos' }}</template></span>
 					<span v-else>Zum Laden öffnen</span>
 				</button>
@@ -141,11 +188,6 @@ onUnmounted(() => { listController?.abort(); yearController?.abort() })
 				</div>
 			</section>
 		</div>
-		<EntryList
-			:entries="entries"
-			empty-text="Keine Einträge an diesem Tag in früheren Jahren."
-			@open="emit('open', $event)"
-		/>
 	</div>
 </template>
 
@@ -155,6 +197,12 @@ onUnmounted(() => { listController?.abort(); yearController?.abort() })
 	flex-direction: column;
 	gap: 16px;
 }
+.memory-year { display: grid; gap: 10px; }
+.memory-entry { padding: 14px; border: 1px solid var(--color-border); border-radius: var(--border-radius-large); min-width: 0; }
+.memory-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
+.rating { color: var(--color-text-maxcontrast); }
+.attachment-preview { width: 100%; max-height: 180px; object-fit: contain; }
+.attachment-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .gallery-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .gallery h3 {
 	margin: 0 0 8px;
