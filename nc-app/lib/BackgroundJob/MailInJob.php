@@ -30,12 +30,14 @@ class MailInJob extends TimedJob {
 
 	protected function run($argument): void {
 		if (!function_exists('imap_open')) {
+			$this->logger->warning('Tagebuch Mail-in: PHP IMAP extension missing', ['app' => Application::APP_ID]);
 			return;
 		}
 		$host = $this->config->getAppValue(Application::APP_ID, 'imap_host', '');
 		$user = $this->config->getAppValue(Application::APP_ID, 'imap_user', '');
 		$password = $this->appConfig->getValueString(Application::APP_ID, 'imap_password', '');
-		if ($host === '' || $user === '') {
+		if ($host === '' || $user === '' || $password === '') {
+			$this->logger->debug('Tagebuch Mail-in: configuration incomplete', ['app' => Application::APP_ID]);
 			return;
 		}
 		$port = (int) $this->config->getAppValue(Application::APP_ID, 'imap_port', '993');
@@ -56,10 +58,12 @@ class MailInJob extends TimedJob {
 					$token = MailInParser::extractToken($raw);
 					$info = $token !== null ? $this->tokens->verify($token) : null;
 					if ($info === null) {
+						$this->logger->warning('Tagebuch Mail-in: message skipped (missing, invalid or expired token)', ['app' => Application::APP_ID]);
 						continue;
 					}
 					$body = MailInParser::extractBody($raw);
 					if (trim($body) === '') {
+						$this->logger->warning('Tagebuch Mail-in: message skipped (empty or unsupported MIME body)', ['app' => Application::APP_ID]);
 						continue;
 					}
 					$this->storeMailEntry($info['user'], $info['date'], $body);
