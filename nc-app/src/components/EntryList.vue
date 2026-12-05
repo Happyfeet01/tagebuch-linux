@@ -30,12 +30,13 @@ const emit = defineEmits<{ open: [entry: Entry] }>()
 			type="button"
 			@click="emit('open', entry)"
 		>
-			<span class="entry-date">{{ formatDate(entry.date, entry.time) }}</span>
+			<span class="entry-date">{{ formatDate(entry.date, entry.time?.slice(0, 5) || null) }}</span>
 			<span v-if="entry.rating !== null" class="entry-stars">{{ stars(entry.rating) }}</span>
 			<span class="entry-title">{{ entry.heading || firstLine(entry.body) || '(ohne Text)' }}</span>
 			<span v-if="details && displayPlace(entry.location)" class="entry-tags">{{ displayPlace(entry.location) }}</span>
 			<span v-if="details && entry.attachments.length" class="entry-tags">{{ entry.attachments.length }} {{ entry.attachments.length === 1 ? 'Anhang' : 'Anhänge' }}</span>
-			<span v-if="entry.tags.length" class="entry-tags">{{ entry.tags.map((t) => '#' + t).join(' ') }}</span>
+			<span v-if="entry.heading && entry.body" class="entry-preview">{{ entry.body }}</span>
+			<span v-for="tag in entry.tags" :key="tag" class="entry-tag">#{{ tag }}</span>
 		</button>
 	</div>
 </template>
@@ -52,46 +53,16 @@ export default {
 </script>
 
 <style scoped>
-.entry-list {
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-}
-.empty {
-	color: var(--color-text-maxcontrast);
-}
-.entry-row {
-	display: flex;
-	flex-wrap: wrap;
-	min-width: 0;
-	width: 100%;
-	height: auto;
-	white-space: normal;
-	gap: 8px;
-	align-items: center;
-	text-align: left;
-	padding: 14px 16px;
-	border: 1px solid var(--color-border);
-	border-radius: var(--border-radius-large);
-	background: var(--color-main-background);
-	box-shadow: 0 2px 10px rgba(0, 77, 130, .05);
-	cursor: pointer;
-	transition: border-color .15s, box-shadow .15s;
-}
-.entry-row:hover { background: var(--color-background-hover); border-color: var(--color-primary-element); }
+.entry-list { display: flex; flex-direction: column; gap: 8px; }
+.empty { color: var(--color-text-maxcontrast); }
+.entry-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; width: 100%; min-width: 0; height: auto; white-space: normal; text-align: left; padding: 14px 16px; border: 0; border-radius: 14px; background: var(--color-background-hover); color: var(--color-main-text); cursor: pointer; }
+.entry-row:hover { background: var(--color-background-dark); }
 .entry-row:focus-visible { outline: 2px solid var(--color-primary-element); outline-offset: 2px; }
-.entry-date { font-weight: 700; color: var(--color-primary-element); font-size: .9em; }
-.entry-stars {
-	color: #e6a700;
-}
-.entry-title {
-	flex: 1 1 100%;
-	font-weight: 650;
-	font-size: 1.06em;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.entry-tags { color: var(--color-text-maxcontrast); font-size: .85em; overflow-wrap: anywhere; }
-@media(max-width: 420px) { .entry-row { padding: 12px; } .entry-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; } }
+.entry-date { color: var(--color-text-maxcontrast); font-size: .82em; font-weight: 500; }
+.entry-stars { color: var(--color-main-text); font-size: .85em; letter-spacing: .03em; }
+.entry-title { flex: 1 1 100%; font-size: 1.08em; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
+.entry-preview { flex: 1 1 100%; font-size: .9em; color: var(--color-text-maxcontrast); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.entry-tags { font-size: .8em; color: var(--color-text-maxcontrast); overflow-wrap: anywhere; }
+.entry-tag { font-size: .78em; padding: 2px 8px; border-radius: 8px; background: var(--color-main-background); color: var(--color-main-text); overflow-wrap: anywhere; }
+@media(max-width: 420px) { .entry-row { padding: 12px; } }
 </style>
