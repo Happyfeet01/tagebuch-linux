@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InlineMail from './InlineMail.vue'
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { OnlineDraft } from '../drafts'
 import TrackerFields from './TrackerFields.vue'
@@ -331,6 +332,7 @@ onMounted(async () => {
 			<label v-if="!selected">Uhrzeit <input v-model="entryTime" type="time" step="1"></label>
 			<input v-model="heading" type="text" placeholder="Überschrift (optional)" class="heading">
 
+			<details v-if="body.includes('[[tagebuch-media:') && !unreadable" open><summary>Vorschau mit Medien</summary><InlineMail :body="body" :date="props.date" :attachments="attachments" /></details>
 			<textarea v-model="body" rows="14" placeholder="Markdown-Text …" class="body" />
 
 			<div class="meta-row">
