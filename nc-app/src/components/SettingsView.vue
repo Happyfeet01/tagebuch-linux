@@ -12,6 +12,8 @@ defineProps<{ entries: Entry[] }>()
 const statsOpen = ref(false)
 const emit = defineEmits<{ imported: [] }>()
 const settings = ref<Settings | null>(null)
+const loadError = ref(false)
+const loading = ref(false)
 const message = ref('')
 const encPassword = ref('')
 const encMessage = ref('')
@@ -50,10 +52,14 @@ const onEncAction = async () => {
 	refreshEncState()
 }
 
-onMounted(async () => {
-	settings.value = await api.settings()
-	refreshEncState()
-})
+async function loadSettings() {
+	loading.value = true
+	loadError.value = false
+	try { settings.value = await api.settings(); refreshEncState() }
+	catch { loadError.value = true }
+	finally { loading.value = false }
+}
+onMounted(loadSettings)
 
 const save = async () => {
 	if (!settings.value) return
@@ -76,7 +82,9 @@ const save = async () => {
 </script>
 
 <template>
-	<div v-if="settings" class="settings">
+	<div v-if="loading" role="status">Einstellungen werden geladen …</div>
+	<div v-else-if="loadError" role="status">Einstellungen konnten nicht geladen werden. <button type="button" @click="loadSettings">Erneut versuchen</button></div>
+	<div v-else-if="settings" class="settings">
 		<h2>Einstellungen</h2>
 		<p v-if="settings.email">
 			Erinnerungs-Mails gehen an deine Nextcloud-E-Mail: <strong>{{ settings.email }}</strong>
