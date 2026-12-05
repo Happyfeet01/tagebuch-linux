@@ -20,8 +20,12 @@ final class MailInParser {
 		return self::parsePart($raw, 0)['text'];
 	}
 
+	public static function extractOrderedBody(string $raw): string {
+		return self::parsePart(str_replace("\r\n", "\n", $raw), 0, true)['text'];
+	}
+
 	/** @return array{type: string, text: string} */
-	private static function parsePart(string $raw, int $depth): array {
+	private static function parsePart(string $raw, int $depth, bool $inline = false): array {
 		$empty = ['type' => '', 'text' => ''];
 		if ($depth > 20 || !str_contains($raw, "\n\n")) {
 			return $empty;
@@ -31,6 +35,10 @@ final class MailInParser {
 		preg_match('/^Content-Type:[ \t]*([^\n]+)/mi', $headers, $m);
 		$contentType = $m[1] ?? 'text/plain';
 		$type = strtolower(trim(explode(';', $contentType, 2)[0]));
+		if ($inline && (str_starts_with($type, 'image/') || str_starts_with($type, 'video/'))) {
+			$media = self::extractMedia($raw);
+			return $media === [] ? $empty : ['type' => 'media', 'text' => '[[tagebuch-media:' . $media[0]['name'] . ']]'];
+		}
 		preg_match('/^Content-Disposition:[ \t]*([^\n]+)/mi', $headers, $m);
 		$disposition = $m[1] ?? '';
 		if (strtolower(trim(explode(';', $disposition, 2)[0])) === 'attachment'
@@ -57,7 +65,7 @@ final class MailInParser {
 				}
 				$start = $offset + strlen($marker) + 1;
 				$end = $matches[0][$i + 1][1];
-				$part = self::parsePart(substr($body, $start, max(0, $end - $start)), $depth + 1);
+				$part = self::parsePart(substr($body, $start, max(0, $end - $start)), $depth + 1, $inline);
 				if ($part['text'] !== '') {
 					$parts[] = $part;
 				}
@@ -70,7 +78,7 @@ final class MailInParser {
 				}
 			}
 			// Only import the main body, not additional inline files or forwarded messages.
-			if ($type === 'multipart/mixed') {
+			if ($type === 'multipart/mixed' || ($inline && $type === 'multipart/related')) {
 				return ['type' => 'text/plain', 'text' => implode("\n\n", array_column($parts, 'text'))];
 			}
 			return $parts[0] ?? $empty;
