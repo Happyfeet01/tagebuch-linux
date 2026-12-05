@@ -21,3 +21,10 @@
     margin-block: .5rem;
 }
 #tagebuch-support-notice .support-links a { text-decoration: underline; }
+
+#tagebuch-support-notice[hidden] { display: none !important; }
+#tagebuch-support-notice:not([hidden]) { top: auto; inset-inline-start: auto; }
+#tagebuch-support-notice button { margin: .25rem .25rem .25rem 0; white-space: normal; }
+@media (max-width: 600px) {
+    #tagebuch-support-notice:not([hidden]) { inset-inline: 1rem; width: auto; max-height: min(45dvh, 24rem); }
+}
