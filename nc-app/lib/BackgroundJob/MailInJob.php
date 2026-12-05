@@ -23,6 +23,7 @@ class MailInJob extends TimedJob {
 		private TokenService $tokens,
 		private LoggerInterface $logger,
 		private \OCP\IDBConnection $db,
+		private \OCP\Lock\ILockingProvider $locking,
 	) {
 		parent::__construct($time);
 		$this->setInterval(300);
@@ -30,7 +31,24 @@ class MailInJob extends TimedJob {
 	}
 
 	protected function run($argument): void {
+		$this->importNow();
+	}
+
+	public function importNow(): void {
+		$key = 'tagebuch/mail-import';
+		$this->locking->acquireLock($key, \OCP\Lock\ILockingProvider::LOCK_EXCLUSIVE);
+		try {
+			$this->importMailbox();
+		} finally {
+			$this->locking->releaseLock($key, \OCP\Lock\ILockingProvider::LOCK_EXCLUSIVE);
+		}
+	}
+
+	private function importMailbox(): void {
+		$this->config->setAppValue(Application::APP_ID, 'mail_last_attempt', gmdate('c'));
+		$this->config->setAppValue(Application::APP_ID, 'mail_status', 'running');
 		if (!function_exists('imap_open')) {
+			$this->config->setAppValue(Application::APP_ID, 'mail_status', 'missing_imap');
 			$this->logger->warning('Tagebuch Mail-in: PHP IMAP extension missing', ['app' => Application::APP_ID]);
 			return;
 		}
@@ -38,15 +56,21 @@ class MailInJob extends TimedJob {
 		$user = $this->config->getAppValue(Application::APP_ID, 'imap_user', '');
 		$password = $this->appConfig->getValueString(Application::APP_ID, 'imap_password', '');
 		if ($host === '' || $user === '' || $password === '') {
+			$this->config->setAppValue(Application::APP_ID, 'mail_status', 'not_configured');
 			$this->logger->debug('Tagebuch Mail-in: configuration incomplete', ['app' => Application::APP_ID]);
 			return;
 		}
 		$port = (int) $this->config->getAppValue(Application::APP_ID, 'imap_port', '993');
 		$ssl = $this->config->getAppValue(Application::APP_ID, 'imap_ssl', '1') !== '0';
+		if (!$ssl) {
+			$this->config->setAppValue(Application::APP_ID, 'mail_status', 'tls_required');
+			return;
+		}
 		$mailbox = sprintf('{%s:%d/imap%s}INBOX', $host, $port, $ssl ? '/ssl' : '');
 
 		$stream = @imap_open($mailbox, $user, $password);
 		if ($stream === false) {
+			$this->config->setAppValue(Application::APP_ID, 'mail_status', 'connection_failed');
 			$this->logger->warning('Tagebuch Mail-in: imap_open fehlgeschlagen (' . $mailbox . ')', ['app' => Application::APP_ID]);
 			return;
 		}
@@ -54,6 +78,7 @@ class MailInJob extends TimedJob {
 		// Baseline excludes already-read legacy messages; new arrivals are independent of Seen.
 		$status = imap_status($stream, $mailbox, SA_UIDVALIDITY | SA_UIDNEXT);
 		if ($status === false || $status->uidvalidity <= 0 || $status->uidnext <= 0) {
+			$this->config->setAppValue(Application::APP_ID, 'mail_status', 'mailbox_failed');
 			imap_close($stream);
 			return;
 		}
@@ -67,6 +92,7 @@ class MailInJob extends TimedJob {
 		// Avoid relying on server-specific OR support in the PHP IMAP search implementation.
 		$ids = imap_search($stream, 'ALL', SE_UID);
 		$imported = 0;
+		$failed = 0;
 		$this->logger->debug('Tagebuch Mail-in: mailbox messages ' . count($ids ?: []), ['app' => Application::APP_ID]);
 		if (is_array($ids)) {
 			foreach ($ids as $id) {
@@ -85,23 +111,27 @@ class MailInJob extends TimedJob {
 						continue;
 					}
 					if (($overview[0]->size ?? 0) > 40 * 1024 * 1024) {
+						$failed++;
 						continue;
 					}
 					$header = imap_fetchheader($stream, $id, FT_UID);
 					$content = imap_body($stream, $id, FT_UID | FT_PEEK);
 					if ($header === false || $content === false) {
+						$failed++;
 						continue;
 					}
 					$raw = rtrim($header, "\r\n") . "\r\n\r\n" . $content;
 					$token = MailInParser::extractToken($raw);
 					$info = $token !== null ? $this->tokens->verify($token) : null;
 					if ($info === null) {
+						$failed++;
 						$this->logger->warning('Tagebuch Mail-in: message skipped (missing, invalid or expired token)', ['app' => Application::APP_ID]);
 						continue;
 					}
 					$body = MailInParser::extractBody($raw);
 					$media = MailInParser::extractMedia($raw);
 					if (trim($body) === '' && $media === []) {
+						$failed++;
 						$this->logger->warning('Tagebuch Mail-in: message skipped (empty or unsupported MIME body)', ['app' => Application::APP_ID]);
 						continue;
 					}
@@ -135,11 +165,16 @@ class MailInJob extends TimedJob {
 					$imported++;
 					imap_setflag_full($stream, (string) $id, '\\Seen', ST_UID);
 				} catch (\Throwable $e) {
+					$failed++;
 					$this->logger->error('Tagebuch Mail-in: message import failed', ['app' => Application::APP_ID]);
 				}
 			}
 		}
 		imap_close($stream);
+		$this->config->setAppValue(Application::APP_ID, 'mail_last_count', (string) $imported);
+		$this->config->setAppValue(Application::APP_ID, 'mail_failed_count', (string) $failed);
+		$this->config->setAppValue(Application::APP_ID, 'mail_status', $failed > 0 ? 'partial' : 'ok');
+		if ($imported > 0) $this->config->setAppValue(Application::APP_ID, 'mail_last_success', gmdate('c'));
 		$this->logger->debug('Tagebuch Mail-in: imported ' . $imported, ['app' => Application::APP_ID]);
 	}
 
