@@ -70,6 +70,9 @@ final class MailInParser {
 				}
 			}
 			// Only import the main body, not additional inline files or forwarded messages.
+			if ($type === 'multipart/mixed') {
+				return ['type' => 'text/plain', 'text' => implode("\n\n", array_column($parts, 'text'))];
+			}
 			return $parts[0] ?? $empty;
 		}
 
@@ -107,6 +110,81 @@ final class MailInParser {
 			return $empty;
 		}
 		return ['type' => $type, 'text' => trim($body)];
+	}
+
+
+	/** @return list<array{name: string, content: string}> */
+	public static function extractMedia(string $raw): array {
+		if (strlen($raw) > 40 * 1024 * 1024) {
+			throw new \LengthException('Mail exceeds size limit');
+		}
+		$media = [];
+		$total = 0;
+		self::collectMedia(str_replace("\r\n", "\n", $raw), 0, $media, $total);
+		return $media;
+	}
+
+	private static function collectMedia(string $raw, int $depth, array &$media, int &$total): void {
+		if ($depth > 20 || !str_contains($raw, "\n\n")) {
+			return;
+		}
+		[$headers, $body] = explode("\n\n", $raw, 2);
+		$headers = preg_replace('/\n[ \t]+/', ' ', $headers) ?? $headers;
+		preg_match('/^Content-Type:[ \t]*([^\n]+)/mi', $headers, $m);
+		$ct = $m[1] ?? 'text/plain';
+		$type = strtolower(trim(explode(';', $ct, 2)[0]));
+		if (str_starts_with($type, 'multipart/')) {
+			$boundary = self::parameter($ct, 'boundary');
+			if ($boundary === '' || strlen($boundary) > 70) {
+				return;
+			}
+			if (!preg_match_all('/^--' . preg_quote($boundary, '/') . '(--)?[ \t]*$/m', $body, $matches, PREG_OFFSET_CAPTURE)) {
+				return;
+			}
+			foreach ($matches[0] as $i => [$marker, $offset]) {
+				if (($matches[1][$i][0] ?? '') === '--' || !isset($matches[0][$i + 1])) {
+					break;
+				}
+				$start = $offset + strlen($marker) + 1;
+				self::collectMedia(substr($body, $start, max(0, $matches[0][$i + 1][1] - $start)), $depth + 1, $media, $total);
+			}
+			return;
+		}
+		$extensions = [
+			'image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp',
+			'image/gif' => 'gif', 'image/heic' => 'heic', 'image/heif' => 'heif',
+			'video/mp4' => 'mp4', 'video/quicktime' => 'mov', 'video/webm' => 'webm',
+		];
+		if (!isset($extensions[$type])) {
+			return;
+		}
+		preg_match('/^Content-Transfer-Encoding:[ \t]*(\S+)/mi', $headers, $m);
+		// Binary transport is intentionally excluded: line normalization would corrupt it.
+		$encoding = strtolower($m[1] ?? '');
+		if ($encoding !== 'base64') {
+			throw new \UnexpectedValueException('Unsupported media transfer encoding');
+		}
+		$bytes = base64_decode($body, true);
+		if ($bytes === false || $bytes === '') {
+			throw new \UnexpectedValueException('Invalid media encoding');
+		}
+		$total += strlen($bytes);
+		if ($total > 25 * 1024 * 1024 || count($media) >= 20) {
+			throw new \LengthException('Mail media limit exceeded');
+		}
+		$detected = (new \finfo(FILEINFO_MIME_TYPE))->buffer($bytes);
+		if ($detected !== $type) {
+			throw new \UnexpectedValueException('Media type mismatch');
+		}
+		// Generated names avoid traversal, active extensions and header injection.
+		$hash = hash('sha256', $bytes);
+		$name = 'mail-' . substr($hash, 0, 32) . '.' . $extensions[$type];
+		foreach ($media as $existing) {
+			if ($existing['name'] === $name) {
+				return;
+			}
+		}
+		$media[] = ['name' => $name, 'content' => $bytes];
 	}
 
 	private static function parameter(string $header, string $name): string {
