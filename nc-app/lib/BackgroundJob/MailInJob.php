@@ -22,6 +22,7 @@ class MailInJob extends TimedJob {
 		private EntryService $entryService,
 		private TokenService $tokens,
 		private LoggerInterface $logger,
+		private \OCP\IDBConnection $db,
 	) {
 		parent::__construct($time);
 		$this->setInterval(300);
@@ -42,7 +43,7 @@ class MailInJob extends TimedJob {
 		}
 		$port = (int) $this->config->getAppValue(Application::APP_ID, 'imap_port', '993');
 		$ssl = $this->config->getAppValue(Application::APP_ID, 'imap_ssl', '1') !== '0';
-		$mailbox = sprintf('{%s:%d/imap%s}INBOX', $host, $port, $ssl ? '/ssl/novalidate-cert' : '');
+		$mailbox = sprintf('{%s:%d/imap%s}INBOX', $host, $port, $ssl ? '/ssl' : '');
 
 		$stream = @imap_open($mailbox, $user, $password);
 		if ($stream === false) {
@@ -50,11 +51,48 @@ class MailInJob extends TimedJob {
 			return;
 		}
 
-		$ids = imap_search($stream, 'UNSEEN');
+		// Baseline excludes already-read legacy messages; new arrivals are independent of Seen.
+		$status = imap_status($stream, $mailbox, SA_UIDVALIDITY | SA_UIDNEXT);
+		if ($status === false || $status->uidvalidity <= 0 || $status->uidnext <= 0) {
+			imap_close($stream);
+			return;
+		}
+		$scope = hash('sha256', $host . ':' . $port . ':' . $user . ':' . $status->uidvalidity);
+		$key = 'mail_watermark_' . $scope;
+		$watermark = $this->config->getAppValue(Application::APP_ID, $key, '');
+		if ($watermark === '') {
+			$watermark = (string) $status->uidnext;
+			$this->config->setAppValue(Application::APP_ID, $key, $watermark);
+		}
+		// Avoid relying on server-specific OR support in the PHP IMAP search implementation.
+		$ids = imap_search($stream, 'ALL', SE_UID);
+		$imported = 0;
+		$this->logger->debug('Tagebuch Mail-in: mailbox messages ' . count($ids ?: []), ['app' => Application::APP_ID]);
 		if (is_array($ids)) {
 			foreach ($ids as $id) {
 				try {
-					$raw = imap_fetchheader($stream, $id) . "\r\n" . imap_body($stream, $id, FT_PEEK);
+					$receipt = 'mail-' . substr(hash('sha256', $scope . ':' . $id), 0, 48);
+					$q = $this->db->getQueryBuilder();
+					$q->select('revision')->from('tagebuch_state')->where($q->expr()->eq('state_key', $q->createNamedParameter($receipt)));
+					$result = $q->executeQuery();
+					$done = $result->fetchOne() !== false;
+					$result->closeCursor();
+					if ($done) {
+						continue;
+					}
+					$overview = imap_fetch_overview($stream, (string) $id, FT_UID);
+					if (!$overview || ($id < (int) $watermark && !empty($overview[0]->seen))) {
+						continue;
+					}
+					if (($overview[0]->size ?? 0) > 40 * 1024 * 1024) {
+						continue;
+					}
+					$header = imap_fetchheader($stream, $id, FT_UID);
+					$content = imap_body($stream, $id, FT_UID | FT_PEEK);
+					if ($header === false || $content === false) {
+						continue;
+					}
+					$raw = rtrim($header, "\r\n") . "\r\n\r\n" . $content;
 					$token = MailInParser::extractToken($raw);
 					$info = $token !== null ? $this->tokens->verify($token) : null;
 					if ($info === null) {
@@ -62,30 +100,66 @@ class MailInJob extends TimedJob {
 						continue;
 					}
 					$body = MailInParser::extractBody($raw);
-					if (trim($body) === '') {
+					$media = MailInParser::extractMedia($raw);
+					if (trim($body) === '' && $media === []) {
 						$this->logger->warning('Tagebuch Mail-in: message skipped (empty or unsupported MIME body)', ['app' => Application::APP_ID]);
 						continue;
 					}
-					$this->storeMailEntry($info['user'], $info['date'], $body);
-					imap_setflag_full($stream, (string) $id, '\\Seen');
+					$this->db->beginTransaction();
+					try {
+						$q = $this->db->getQueryBuilder();
+						$q->select('revision')->from('tagebuch_state')
+							->where($q->expr()->eq('user_id', $q->createNamedParameter($info['user'])))
+							->andWhere($q->expr()->eq('state_key', $q->createNamedParameter('vault')));
+						$result = $q->executeQuery();
+						$hasVault = $result->fetchOne() !== false;
+						$result->closeCursor();
+						if ($hasVault) {
+							throw new \RuntimeException('Client vault prevents plaintext mail import');
+						}
+						// Store the receipt in the same DB transaction as the diary entry.
+						$q = $this->db->getQueryBuilder();
+						$q->insert('tagebuch_state')->values([
+							'user_id' => $q->createNamedParameter($info['user']),
+							'state_key' => $q->createNamedParameter($receipt),
+							'payload' => $q->createNamedParameter('1'),
+							'revision' => $q->createNamedParameter(bin2hex(random_bytes(16))),
+						]);
+						$q->executeStatement();
+						$this->storeMailEntry($info['user'], $info['date'], $body, $media);
+						$this->db->commit();
+					} catch (\Throwable $e) {
+						$this->db->rollBack();
+						throw $e;
+					}
+					$imported++;
+					imap_setflag_full($stream, (string) $id, '\\Seen', ST_UID);
 				} catch (\Throwable $e) {
-					$this->logger->error('Tagebuch Mail-in: Verarbeitung von Mail ' . $id . ' fehlgeschlagen: ' . $e->getMessage(), ['app' => Application::APP_ID]);
+					$this->logger->error('Tagebuch Mail-in: message import failed', ['app' => Application::APP_ID]);
 				}
 			}
 		}
 		imap_close($stream);
+		$this->logger->debug('Tagebuch Mail-in: imported ' . $imported, ['app' => Application::APP_ID]);
 	}
 
-	private function storeMailEntry(string $userId, string $date, string $body): void {
+	private function storeMailEntry(string $userId, string $date, string $body, array $media): void {
 		$service = $this->entryService->forUser($userId);
 		$existing = $service->entriesForDay($date);
-		$time = count($existing) > 0 ? date('H:i') : null;
-		$entry = $service->getEntry($date, $time) ?? ['date' => $date, 'time' => $time];
-		$previousBody = trim((string) ($entry['body'] ?? ''));
-		$entry['body'] = $previousBody === '' ? $body : $previousBody . "\n\n" . $body;
-		if (trim((string) ($entry['heading'] ?? '')) === '') {
-			$entry['heading'] = 'Per E-Mail';
+		foreach ($service->listEntries() as $entry) {
+			if (!empty($entry['encrypted'])) {
+				throw new \RuntimeException('Encrypted diary cannot receive plaintext mail');
+			}
 		}
-		$service->saveEntry($entry);
+		$used = array_column($existing, 'time');
+		$time = count($existing) === 0 ? null : date('H:i:s');
+		while ($time !== null && in_array($time, $used, true)) {
+			$time = date('H:i:s', strtotime($time) + 1);
+		}
+		$attachments = [];
+		foreach ($media as $file) {
+			$attachments[] = $service->addAttachment($date, $file['name'], $file['content'], true);
+		}
+		$service->saveEntry(['date' => $date, 'time' => $time, 'heading' => 'Per E-Mail', 'body' => $body, 'attachments' => $attachments]);
 	}
 }
