@@ -1,3 +1,5 @@
+import '../static/support-notice.css'
+import '../static/support-notice.js'
 import { createApp } from 'vue'
 import { generateUrl, imagePath } from '@nextcloud/router'
 import App from './App.vue'
