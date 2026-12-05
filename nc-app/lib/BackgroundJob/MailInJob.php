@@ -39,9 +39,18 @@ class MailInJob extends TimedJob {
 		$this->locking->acquireLock($key, \OCP\Lock\ILockingProvider::LOCK_EXCLUSIVE);
 		try {
 			$this->importMailbox();
+		} catch (\Throwable $e) {
+			$this->config->setAppValue(Application::APP_ID, 'mail_status', 'failed');
+			$this->logger->error('Tagebuch Mail-in: unexpected failure', ['app' => Application::APP_ID, 'exceptionType' => get_class($e), 'line' => $e->getLine()]);
+			throw $e;
 		} finally {
 			$this->locking->releaseLock($key, \OCP\Lock\ILockingProvider::LOCK_EXCLUSIVE);
 		}
+	}
+
+	/** AppConfig keys must not exceed 64 characters. */
+	public static function watermarkKey(string $scope): string {
+		return 'mail_watermark_' . substr($scope, 0, 48);
 	}
 
 	private function importMailbox(): void {
@@ -83,7 +92,7 @@ class MailInJob extends TimedJob {
 			return;
 		}
 		$scope = hash('sha256', $host . ':' . $port . ':' . $user . ':' . $status->uidvalidity);
-		$key = 'mail_watermark_' . $scope;
+		$key = self::watermarkKey($scope);
 		$watermark = $this->config->getAppValue(Application::APP_ID, $key, '');
 		if ($watermark === '') {
 			$watermark = (string) $status->uidnext;
