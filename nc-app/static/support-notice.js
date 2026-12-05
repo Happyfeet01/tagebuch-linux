@@ -11,6 +11,13 @@
             return;
         }
         const notice = template.content.firstElementChild.cloneNode(true);
+        if (document.getElementById(notice.id)) return;
+        const german = /^de(?:[-_]|$)/i.test(document.documentElement.lang);
+        notice.querySelector('strong').textContent = german ? 'Unterstützung des Entwicklers' : 'Support the developer';
+        notice.querySelector('p').textContent = german ? 'Dir gefällt die App? Ich freue mich über einen Kaffee.' : 'Enjoying the app? You can buy me a coffee.';
+        notice.querySelector('[data-duration="session"]').textContent = german ? 'Schließen' : 'Close';
+        notice.querySelector('[data-duration="permanent"]').textContent = german ? 'Nicht wieder anzeigen' : 'Don’t show again';
+        notice.querySelector('[role="status"]').textContent = german ? 'Speichern fehlgeschlagen. Bitte erneut versuchen.' : 'Could not save. Please try again.';
         const buttons = notice.querySelectorAll('button');
         const error = notice.querySelector('[role="status"]');
         notice.addEventListener('click', async event => {
@@ -34,6 +41,8 @@
         });
         document.body.appendChild(notice);
         notice.hidden = false;
+        // Never expose an unstyled notice behind the Nextcloud header.
+        if (getComputedStyle(notice).position !== 'fixed') notice.hidden = true;
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
     else init();
