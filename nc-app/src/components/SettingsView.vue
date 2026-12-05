@@ -12,6 +12,20 @@ defineProps<{ entries: Entry[] }>()
 const statsOpen = ref(false)
 const emit = defineEmits<{ imported: [] }>()
 const settings = ref<Settings | null>(null)
+const mailStatus = ref<Record<string, string> | null>(null)
+const mailBusy = ref(false)
+const mailError = ref('')
+const mailLabels: Record<string, string> = {ok: 'Abruf abgeschlossen', partial: 'Einige Nachrichten konnten nicht importiert werden', running: 'Abruf läuft', missing_imap: 'PHP-IMAP fehlt', not_configured: 'IMAP nicht eingerichtet', connection_failed: 'Verbindung fehlgeschlagen', mailbox_failed: 'Postfach nicht verfügbar', tls_required: 'TLS erforderlich', failed: 'Abruf fehlgeschlagen'}
+async function loadMailStatus() {
+	try { mailStatus.value = await api.mailImportStatus() } catch { mailStatus.value = null }
+}
+async function runMailImport() {
+	mailBusy.value = true
+	mailError.value = ''
+	try { mailStatus.value = await api.runMailImport(); emit('imported') }
+	catch { mailError.value = 'Abruf fehlgeschlagen oder bereits aktiv.'; await loadMailStatus() }
+	finally { mailBusy.value = false }
+}
 const loadError = ref(false)
 const loading = ref(false)
 const message = ref('')
@@ -59,7 +73,7 @@ async function loadSettings() {
 	catch { loadError.value = true }
 	finally { loading.value = false }
 }
-onMounted(loadSettings)
+onMounted(() => { void loadSettings(); void loadMailStatus() })
 
 const save = async () => {
 	if (!settings.value) return
@@ -119,6 +133,16 @@ const save = async () => {
 		<button type="button" @click="save">Speichern</button>
 		<p v-if="message" class="message">{{ message }}</p>
 
+		<section v-if="mailStatus">
+			<h3>Mailimport (Administration)</h3>
+			<p>{{ mailLabels[mailStatus.status] || 'Noch kein Abruf protokolliert' }}</p>
+			<p>Letzter Versuch: {{ mailStatus.last_attempt || '–' }}</p>
+			<p>Letzter erfolgreicher Import: {{ mailStatus.last_success || '–' }}</p>
+			<p>Importiert: {{ mailStatus.last_count || '0' }} · Nicht verarbeitet: {{ mailStatus.failed_count || '0' }}</p>
+			<button type="button" :disabled="mailBusy" @click="runMailImport">{{ mailBusy ? 'Rufe ab …' : 'Jetzt abrufen' }}</button>
+			<p v-if="mailError" role="status">{{ mailError }}</p>
+			<p class="hint">Der zentrale Abruf ist nur für Administratoren verfügbar. Bei aktivem Tresor ist kein Klartextimport möglich.</p>
+		</section>
 		<h3>Schreiben und Daten</h3>
 		<Templates />
 		<Archive />
